@@ -7,4 +7,5 @@ module/core.version
 # Build artifacts
 *.zip
 dist/
+webui/node_modules/
 .DS_Store

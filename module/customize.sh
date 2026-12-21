@@ -26,7 +26,7 @@ ver_lt() {
   return 1
 }
 
-mkdir -p "$DIR/bin" "$DIR/data" "$DIR/logs" "$DIR/run"
+mkdir -p "$DIR/bin" "$DIR/data" "$DIR/logs" "$DIR/run" "$DIR/profiles"
 
 if [ -f "$MODPATH/bin/mihomo" ]; then
   INSTALLED_VER=$(cat "$DIR/.version" 2>/dev/null | tr -d '\r\n ')

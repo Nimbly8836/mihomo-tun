@@ -16,6 +16,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: webui/package-lock.json
+
+      - name: Build shadcn/ui WebUI
+        working-directory: webui
+        run: |
+          npm ci
+          npm run build
+
       - name: Run tests
         run: bash scripts/test.sh
 
@@ -29,7 +41,8 @@ jobs:
           test -f module/action.sh
           test -f module/ctl.sh
           test -f module/webroot/index.html
-          test -f module/webroot/theme-toggle.js
+          ls module/webroot/assets/*.js >/dev/null
+          ls module/webroot/assets/*.css >/dev/null
           test -x module/bin/mihomo
           test -f module/geo/geoip.metadb
           test -f module/geo/geosite.dat

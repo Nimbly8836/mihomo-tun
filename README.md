@@ -4,10 +4,10 @@
 
 ## 核心特点
 
+- **多订阅 + 本地手写配置统一管理**：支持添加自建订阅链接、机场订阅（自定义 User-Agent、自动兜底/直连/走代理拉取、`subscription-userinfo` 流量与到期解析）以及本地手写 YAML 配置，一键切换并经 `mihomo -t` 校验通过后才生效；所有配置原样保留，绝不覆写。
 - **零改写你的 `config.yaml`**：原文件位于 `/data/adb/mihomo_tun/config.yaml`，完整保留你写好的 `dns`、`sniffer`、`rules`、`proxy-groups`、`proxy-providers`、`rule-providers`、`geodata-mode`、`geox-url`、`external-ui`、`ports`、YAML 锚点等；模块绝不覆写、绝不塞内置分组和规则。
-- **极简运行时直通**：启动/重载时只在临时 `run/runtime.yaml` 中补齐缺失的最小必需项（`tun` 开启 + `auto-route: true` + `auto-detect-interface: false`、`routing-mark`、可选分应用 `include-uid`/`exclude-uid`），并用 `mihomo -t` 校验通过后再加载。
-- **预置离线 Zashboard（不抢占你的 UI）**：构建时自动打包最新 Zashboard 离线版到 `data/ui/zashboard`；如果你的 `config.yaml` 写了 `external-ui`，完全优先使用你自己的。
-- **零轮询、零卡顿 WebUI**：彻底摒弃后台 `su + curl` 死循环轮询，所有选项（模式、热点、分应用、外部面板）均为**直选按钮**；节点/测速/连接/规则/日志直接交给 Zashboard / MetaCubeXD / Yacd 浏览器或页内直连 `127.0.0.1:<port>`。
+- **优先使用配置内 `external-ui`（离线 Zashboard 兜底）**：WebUI 默认「跟随配置文件」直接打开你配置中声明的 `external-ui`；未配置时自动回退到构建预置的离线 Zashboard。
+- **全新 shadcn/ui 响应式 WebUI**：零轮询、支持 Telegram / VitePress 风格圆形波纹深浅色切换、宽屏/移动端自适应布局，以及完整订阅管理、YAML 编辑器、可视化分应用与运维诊断。
 - **可视化分应用（黑白名单）**：在模块 WebUI 的「分应用」页搜索勾选应用，通过 TUN 层 UID 生效，不污染你的 `config.yaml`。
 - **热点 / USB / 蓝牙共享**：支持「共享代理 / 绕过直连 / 关闭」三档直选，即时生效。
 - **脚本与一键启停**：
@@ -31,10 +31,12 @@
 3. 点击模块卡片「运行 / Action」或 WebUI 首页大开关启动内核。
 4. 点击 WebUI「浏览器打开面板」或「页内直开面板」，即可畅用你喜欢的 Zashboard / MetaCubeXD / Yacd！
 
-## 本地构建与测试
+## 本地构建与预览
 
 ```bash
-bash scripts/test.sh         # 语法 + WebUI VM + ctl.sh 沙盒功能测试
-bash scripts/fetch-deps.sh   # 拉取最新 mihomo + geo + 离线 Zashboard
+(cd webui && npm ci && npm run dev)   # 桌面浏览器交互预览（内置 Mock 数据）
+(cd webui && npm ci && npm run build) # 构建 shadcn/ui WebUI 到 module/webroot/
+bash scripts/test.sh                  # 语法 + TypeScript + ctl.sh 沙盒功能测试
+bash scripts/fetch-deps.sh            # 拉取最新 mihomo + geo + 离线 Zashboard
 (cd module && zip -qr ../mihomo-tun.zip .)
 ```

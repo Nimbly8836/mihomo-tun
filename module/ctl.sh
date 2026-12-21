@@ -23,6 +23,8 @@ LAST_UPLINK_FILE=$RUN_DIR/last_uplink
 TETHER_MODE_FILE=$DIR/tether_mode
 PERAPP_MODE_FILE=$DIR/perapp_mode
 PERAPP_PKGS_FILE=$DIR/perapp_packages
+PROFILES_DIR=$DIR/profiles
+ACTIVE_PROFILE_FILE=$DIR/active_profile
 
 active_cfg_file() {
   if [ -s "$RUN_CFG" ]; then echo "$RUN_CFG"; else echo "$CFG"; fi
@@ -88,6 +90,16 @@ cfg_external_ui() {
 cfg_external_ui_name() {
   f="${1:-$(active_cfg_file)}"
   raw=$(sed -n 's/^external-ui-name:[[:space:]]*//p' "$f" 2>/dev/null | head -n 1 | tr -d '\r')
+  case "$raw" in
+    \"*\"*) printf '%s' "$raw" | sed 's/^"//; s/".*$//' ;;
+    \'*\'*) printf '%s' "$raw" | sed "s/^'//; s/'.*$//" ;;
+    *) printf '%s' "$raw" | sed 's/[[:space:]]*#.*$//; s/[[:space:]]*$//' ;;
+  esac
+}
+
+cfg_external_ui_url() {
+  f="${1:-$(active_cfg_file)}"
+  raw=$(sed -n 's/^external-ui-url:[[:space:]]*//p' "$f" 2>/dev/null | head -n 1 | tr -d '\r')
   case "$raw" in
     \"*\"*) printf '%s' "$raw" | sed 's/^"//; s/".*$//' ;;
     \'*\'*) printf '%s' "$raw" | sed "s/^'//; s/'.*$//" ;;
@@ -161,16 +173,17 @@ resolve_perapp_uids() {
   for u in $uids; do echo "$u"; done | sort -nu
 }
 
-# Build ephemeral $RUN_CFG from user's $CFG without ever modifying $CFG.
+# Build ephemeral $RUN_CFG from user's $CFG (or optional source YAML) without ever modifying it.
 build_runtime_cfg() {
   OUT="${1:-$RUN_CFG}"
+  SRC="${2:-$CFG}"
   mkdir -p "$RUN_DIR" "$DATA" "$DIR/logs" 2>/dev/null
-  if [ ! -s "$CFG" ]; then
-    echo "error: config file missing or empty: $CFG" >&2
+  if [ ! -s "$SRC" ]; then
+    echo "error: config file missing or empty: $SRC" >&2
     return 1
   fi
   CLEAN="$RUN_DIR/.clean.tmp"
-  sed '1s/^\xef\xbb\xbf//; /^[[:space:]]*---[[:space:]]*$/d; /^[[:space:]]*\.\.\.[[:space:]]*$/d' "$CFG" > "$CLEAN"
+  sed '1s/^\xef\xbb\xbf//; /^[[:space:]]*---[[:space:]]*$/d; /^[[:space:]]*\.\.\.[[:space:]]*$/d' "$SRC" > "$CLEAN"
 
   HAS_CTRL=0
   CTRL_VAL=$(sed -n 's/^external-controller:[[:space:]]*//p' "$CLEAN" 2>/dev/null | head -n 1 | sed 's/[[:space:]]*#.*$//' | tr -d "\"'\r ")
@@ -1112,8 +1125,9 @@ print_info() {
   echo "version=$ver"
   echo "port=$(cfg_port)"
   echo "secret=$(cfg_secret)"
-  echo "ext_ui=$(cfg_external_ui)"
-  echo "ext_ui_name=$(cfg_external_ui_name)"
+  echo "ext_ui=$(cfg_external_ui "$CFG")"
+  echo "ext_ui_name=$(cfg_external_ui_name "$CFG")"
+  echo "ext_ui_url=$(cfg_external_ui_url "$CFG")"
   echo "bundled_ui=$([ -f "$DATA/ui/zashboard/index.html" ] && echo 1 || echo 0)"
   echo "tun_dev=$TUN"
   echo "tun_stack=$stack"
@@ -1124,6 +1138,392 @@ print_info() {
   echo "auto_start=$([ -f "$DIR/auto_start" ] && echo 1 || echo 0)"
   echo "val_err=$(head -n 1 "$VAL_LOG" 2>/dev/null | tr -d '\r')"
   echo "has_bak=$([ -s "$CFG.bak" ] && echo 1 || echo 0)"
+  profiles_init
+  ap_id="$(active_profile_id)"
+  ap_meta="$PROFILES_DIR/${ap_id}.meta"
+  ap_name="$(meta_get "$ap_meta" name)"
+  ap_type="$(meta_get "$ap_meta" type)"
+  pcount=0
+  for _mf in "$PROFILES_DIR"/*.meta; do
+    [ -f "$_mf" ] && pcount=$((pcount+1))
+  done
+  echo "active_profile_id=$ap_id"
+  echo "active_profile_name=${ap_name:-默认配置}"
+  echo "active_profile_type=${ap_type:-local}"
+  echo "profile_count=$pcount"
+}
+
+# ---------- multi-profile & subscription management ----------
+
+is_valid_profile_id() {
+  case "$1" in
+    ""|*/*|*..*|*[!A-Za-z0-9_.-]*) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+
+meta_get() {
+  [ -f "$1" ] || return 0
+  sed -n "s/^${2}=//p" "$1" 2>/dev/null | head -n 1 | tr -d '\r'
+}
+
+clean_line() {
+  printf '%s' "$1" | tr '\r\n' '  '
+}
+
+meta_write() {
+  _id="$1"; _type="$2"; _name="$3"; _url="$4"; _ua="$5"
+  _fmode="$6"; _upd="$7"; _uinfo="$8"; _intv="$9"; _err="${10}"
+  mkdir -p "$PROFILES_DIR" 2>/dev/null
+  _mf="$PROFILES_DIR/${_id}.meta"
+  {
+    printf 'id=%s\n' "$(clean_line "$_id")"
+    printf 'type=%s\n' "$(clean_line "$_type")"
+    printf 'name=%s\n' "$(clean_line "$_name")"
+    printf 'url=%s\n' "$(clean_line "$_url")"
+    printf 'ua=%s\n' "$(clean_line "$_ua")"
+    printf 'fetch_mode=%s\n' "$(clean_line "$_fmode")"
+    printf 'updated_at=%s\n' "$(clean_line "$_upd")"
+    printf 'userinfo=%s\n' "$(clean_line "$_uinfo")"
+    printf 'interval=%s\n' "$(clean_line "$_intv")"
+    printf 'last_err=%s\n' "$(clean_line "$_err")"
+  } > "${_mf}.tmp" && mv -f "${_mf}.tmp" "$_mf"
+}
+
+active_profile_id() {
+  _aid=$(cat "$ACTIVE_PROFILE_FILE" 2>/dev/null | tr -d '\r\n ')
+  if is_valid_profile_id "$_aid" && [ -f "$PROFILES_DIR/${_aid}.meta" ]; then
+    echo "$_aid"
+    return 0
+  fi
+  for _mf in "$PROFILES_DIR"/*.meta; do
+    if [ -f "$_mf" ]; then
+      _first=$(basename "$_mf" .meta)
+      echo "$_first"
+      return 0
+    fi
+  done
+  echo "default"
+}
+
+profiles_init() {
+  mkdir -p "$PROFILES_DIR" "$DATA" "$RUN_DIR" "$DIR/logs" 2>/dev/null
+  _has_any=0
+  for _mf in "$PROFILES_DIR"/*.meta; do
+    [ -f "$_mf" ] && { _has_any=1; break; }
+  done
+  if [ "$_has_any" -eq 0 ]; then
+    if [ -s "$CFG" ]; then
+      cp -f "$CFG" "$PROFILES_DIR/default.yaml"
+    elif [ -s "$DIR/config.example.yaml" ]; then
+      cp -f "$DIR/config.example.yaml" "$PROFILES_DIR/default.yaml"
+      cp -f "$DIR/config.example.yaml" "$CFG"
+    else
+      : > "$PROFILES_DIR/default.yaml"
+    fi
+    meta_write "default" "local" "默认配置" "" "mihomo" "auto" "$(date +%s 2>/dev/null || echo 0)" "" "0" ""
+    printf 'default\n' > "$ACTIVE_PROFILE_FILE"
+    return 0
+  fi
+  # If user edited $CFG externally (e.g. via MT Manager / ADB), sync it back to active profile.
+  _aid="$(active_profile_id)"
+  if [ -s "$CFG" ] && [ -f "$PROFILES_DIR/${_aid}.yaml" ] && [ "$CFG" -nt "$PROFILES_DIR/${_aid}.yaml" ]; then
+    cp -f "$CFG" "$PROFILES_DIR/${_aid}.yaml"
+  fi
+}
+
+profiles_list() {
+  profiles_init
+  echo "active=$(active_profile_id)"
+  for _mf in "$PROFILES_DIR"/*.meta; do
+    [ -f "$_mf" ] || continue
+    _id="$(meta_get "$_mf" id)"
+    [ -n "$_id" ] || _id="$(basename "$_mf" .meta)"
+    _yf="$PROFILES_DIR/${_id}.yaml"
+    _sz=0
+    [ -f "$_yf" ] && _sz=$(wc -c < "$_yf" 2>/dev/null | tr -d ' ')
+    echo "---PROFILE---"
+    echo "id=$_id"
+    echo "type=$(meta_get "$_mf" type)"
+    echo "name=$(meta_get "$_mf" name)"
+    echo "url=$(meta_get "$_mf" url)"
+    echo "ua=$(meta_get "$_mf" ua)"
+    echo "fetch_mode=$(meta_get "$_mf" fetch_mode)"
+    echo "updated_at=$(meta_get "$_mf" updated_at)"
+    echo "userinfo=$(meta_get "$_mf" userinfo)"
+    echo "interval=$(meta_get "$_mf" interval)"
+    echo "last_err=$(meta_get "$_mf" last_err)"
+    echo "size=${_sz:-0}"
+  done
+}
+
+b64_decode_str() {
+  [ -n "$1" ] || return 0
+  printf '%s' "$1" | base64 -d 2>/dev/null | tr '\r\n' '  '
+}
+
+profile_save_meta() {
+  profiles_init
+  _id="$1"; _type="$2"; _name_b64="$3"; _url_b64="$4"; _ua_b64="$5"; _fmode="${6:-auto}"; _intv="${7:-0}"
+  is_valid_profile_id "$_id" || { echo "error: invalid profile id" >&2; return 1; }
+  case "$_type" in local|remote) ;; *) _type="local" ;; esac
+  case "$_fmode" in auto|direct|proxy) ;; *) _fmode="auto" ;; esac
+  case "$_intv" in ''|*[!0-9]*) _intv="0" ;; esac
+
+  _name="$(b64_decode_str "$_name_b64")"
+  [ -n "$_name" ] || _name="$_id"
+  _url="$(b64_decode_str "$_url_b64")"
+  _ua="$(b64_decode_str "$_ua_b64")"
+  [ -n "$_ua" ] || _ua="mihomo"
+
+  _mf="$PROFILES_DIR/${_id}.meta"
+  _upd="$(meta_get "$_mf" updated_at)"
+  [ -n "$_upd" ] || _upd="$(date +%s 2>/dev/null || echo 0)"
+  _uinfo="$(meta_get "$_mf" userinfo)"
+  _err="$(meta_get "$_mf" last_err)"
+
+  if [ ! -f "$PROFILES_DIR/${_id}.yaml" ]; then
+    if [ "$_type" = "local" ] && [ -s "$DIR/config.example.yaml" ]; then
+      cp -f "$DIR/config.example.yaml" "$PROFILES_DIR/${_id}.yaml"
+    else
+      : > "$PROFILES_DIR/${_id}.yaml"
+    fi
+  fi
+
+  meta_write "$_id" "$_type" "$_name" "$_url" "$_ua" "$_fmode" "$_upd" "$_uinfo" "$_intv" "$_err"
+  echo "saved:$_id"
+}
+
+cfg_mixed_port() {
+  f="${1:-$(active_cfg_file)}"
+  p=$(sed -n 's/^mixed-port:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$f" 2>/dev/null | head -n 1)
+  [ -z "$p" ] && p=$(sed -n 's/^port:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$f" 2>/dev/null | head -n 1)
+  echo "$p"
+}
+
+profile_update() {
+  profiles_init
+  _id="$1"
+  is_valid_profile_id "$_id" || { echo "error: invalid profile id" >&2; return 1; }
+  _mf="$PROFILES_DIR/${_id}.meta"
+  [ -f "$_mf" ] || { echo "error: profile not found: $_id" >&2; return 1; }
+  _type="$(meta_get "$_mf" type)"
+  _name="$(meta_get "$_mf" name)"
+  _url="$(meta_get "$_mf" url)"
+  _ua="$(meta_get "$_mf" ua)"
+  _fmode="$(meta_get "$_mf" fetch_mode)"
+  _intv="$(meta_get "$_mf" interval)"
+  _old_uinfo="$(meta_get "$_mf" userinfo)"
+  _old_upd="$(meta_get "$_mf" updated_at)"
+  [ -n "$_ua" ] || _ua="mihomo"
+  [ -n "$_fmode" ] || _fmode="auto"
+
+  case "$_url" in
+    http://*|https://*) ;;
+    *)
+      _msg="无效订阅地址（需 http:// 或 https://）"
+      meta_write "$_id" "$_type" "$_name" "$_url" "$_ua" "$_fmode" "$_old_upd" "$_old_uinfo" "$_intv" "$_msg"
+      echo "error: $_msg" >&2
+      return 1
+      ;;
+  esac
+
+  command -v curl >/dev/null 2>&1 || {
+    _msg="系统缺少 curl，无法拉取订阅"
+    meta_write "$_id" "$_type" "$_name" "$_url" "$_ua" "$_fmode" "$_old_upd" "$_old_uinfo" "$_intv" "$_msg"
+    echo "error: $_msg" >&2
+    return 1
+  }
+
+  _dl="$RUN_DIR/sub_${_id}.tmp"
+  _hdr="$RUN_DIR/sub_${_id}.hdr"
+  _cand="$RUN_DIR/sub_${_id}.rt.yaml"
+  rm -f "$_dl" "$_hdr" "$_cand"
+
+  _mp="$(cfg_mixed_port)"
+  _ok=0
+  if [ "$_fmode" = "proxy" ]; then
+    if [ -n "$_mp" ] && is_running && curl -fsSL --max-time 45 -x "http://127.0.0.1:$_mp" -A "$_ua" -D "$_hdr" -o "$_dl" "$_url" 2>/dev/null; then
+      _ok=1
+    fi
+  elif [ "$_fmode" = "direct" ]; then
+    if curl -fsSL --max-time 45 -A "$_ua" -D "$_hdr" -o "$_dl" "$_url" 2>/dev/null; then
+      _ok=1
+    fi
+  else
+    if curl -fsSL --max-time 35 -A "$_ua" -D "$_hdr" -o "$_dl" "$_url" 2>/dev/null; then
+      _ok=1
+    elif [ -n "$_mp" ] && is_running && curl -fsSL --max-time 45 -x "http://127.0.0.1:$_mp" -A "$_ua" -D "$_hdr" -o "$_dl" "$_url" 2>/dev/null; then
+      _ok=1
+    fi
+  fi
+
+  if [ "$_ok" -ne 1 ] || [ ! -s "$_dl" ]; then
+    rm -f "$_dl" "$_hdr" "$_cand"
+    _msg="下载订阅失败（请检查网络、代理模式或链接）"
+    meta_write "$_id" "$_type" "$_name" "$_url" "$_ua" "$_fmode" "$_old_upd" "$_old_uinfo" "$_intv" "$_msg"
+    echo "error: $_msg" >&2
+    return 1
+  fi
+
+  if head -n 8 "$_dl" 2>/dev/null | grep -qiE '<!doctype html|<html'; then
+    rm -f "$_dl" "$_hdr" "$_cand"
+    _msg="订阅返回了 HTML 网页而非 YAML 配置（请检查链接或 User-Agent）"
+    meta_write "$_id" "$_type" "$_name" "$_url" "$_ua" "$_fmode" "$_old_upd" "$_old_uinfo" "$_intv" "$_msg"
+    echo "error: $_msg" >&2
+    return 1
+  fi
+
+  # Support base64-wrapped YAML subscriptions cleanly.
+  if ! head -n 30 "$_dl" 2>/dev/null | grep -q ':'; then
+    _dec="$RUN_DIR/sub_${_id}.dec"
+    if tr -d '\r\n ' < "$_dl" | base64 -d > "$_dec" 2>/dev/null && head -n 40 "$_dec" 2>/dev/null | grep -qE '^(proxies|proxy-groups|rules|port|mixed-port|dns|tun):'; then
+      mv -f "$_dec" "$_dl"
+    else
+      rm -f "$_dec"
+    fi
+  fi
+
+  # Validate with mihomo -t before replacing existing working YAML.
+  if ! build_runtime_cfg "$_cand" "$_dl"; then
+    rm -f "$_dl" "$_hdr" "$_cand"
+    _msg="生成临时校验配置失败"
+    meta_write "$_id" "$_type" "$_name" "$_url" "$_ua" "$_fmode" "$_old_upd" "$_old_uinfo" "$_intv" "$_msg"
+    echo "error: $_msg" >&2
+    return 1
+  fi
+  if [ -x "$BIN" ]; then
+    _verr=$(validate_runtime_cfg "$_cand" 2>&1) || {
+      rm -f "$_dl" "$_hdr" "$_cand"
+      _msg="校验失败: $(printf '%s' "$_verr" | head -n 1 | cut -c1-120)"
+      meta_write "$_id" "$_type" "$_name" "$_url" "$_ua" "$_fmode" "$_old_upd" "$_old_uinfo" "$_intv" "$_msg"
+      echo "error: $_msg" >&2
+      return 1
+    }
+  fi
+  rm -f "$_cand"
+
+  _new_uinfo=$(grep -i '^subscription-userinfo:' "$_hdr" 2>/dev/null | tail -n 1 | sed 's/^[^:]*:[[:space:]]*//' | tr -d '\r\n')
+  [ -z "$_new_uinfo" ] && _new_uinfo="$_old_uinfo"
+  _now="$(date +%s 2>/dev/null || echo 0)"
+
+  if [ -s "$PROFILES_DIR/${_id}.yaml" ]; then
+    cp -f "$PROFILES_DIR/${_id}.yaml" "$PROFILES_DIR/${_id}.yaml.bak"
+  fi
+  mv -f "$_dl" "$PROFILES_DIR/${_id}.yaml"
+  chmod 644 "$PROFILES_DIR/${_id}.yaml" 2>/dev/null
+  rm -f "$_hdr"
+
+  meta_write "$_id" "$_type" "$_name" "$_url" "$_ua" "$_fmode" "$_now" "$_new_uinfo" "$_intv" ""
+
+  if [ "$(active_profile_id)" = "$_id" ]; then
+    if [ -s "$CFG" ]; then cp -f "$CFG" "$CFG.bak"; fi
+    cp -f "$PROFILES_DIR/${_id}.yaml" "$CFG"
+    if is_running; then
+      reload_cfg >/dev/null 2>&1 || true
+    fi
+  fi
+  echo "updated:$_id"
+}
+
+profile_update_all() {
+  profiles_init
+  _ua_ok=0; _ua_fail=0
+  for _ua_mf in "$PROFILES_DIR"/*.meta; do
+    [ -f "$_ua_mf" ] || continue
+    [ "$(meta_get "$_ua_mf" type)" = "remote" ] || continue
+    _ua_id="$(meta_get "$_ua_mf" id)"
+    if profile_update "$_ua_id" >/dev/null 2>&1; then
+      _ua_ok=$((_ua_ok+1))
+    else
+      _ua_fail=$((_ua_fail+1))
+    fi
+  done
+  echo "updated_all:ok=${_ua_ok},fail=${_ua_fail}"
+}
+
+profile_use() {
+  profiles_init
+  _use_id="$1"
+  is_valid_profile_id "$_use_id" || { echo "error: invalid profile id" >&2; return 1; }
+  _use_yf="$PROFILES_DIR/${_use_id}.yaml"
+  [ -s "$_use_yf" ] || { echo "error: 配置文件为空，请先更新订阅或编辑内容" >&2; return 1; }
+
+  _use_cand="$RUN_DIR/use_${_use_id}.rt.yaml"
+  build_runtime_cfg "$_use_cand" "$_use_yf" || { rm -f "$_use_cand"; return 1; }
+  if [ -x "$BIN" ]; then
+    validate_runtime_cfg "$_use_cand" || { rm -f "$_use_cand"; return 1; }
+  fi
+  rm -f "$_use_cand"
+
+  if [ -s "$CFG" ]; then cp -f "$CFG" "$CFG.bak"; fi
+  cp -f "$_use_yf" "$CFG"
+  printf '%s\n' "$_use_id" > "$ACTIVE_PROFILE_FILE"
+  if is_running; then
+    reload_cfg
+  else
+    echo "switched:$_use_id"
+  fi
+}
+
+profile_apply_yaml() {
+  profiles_init
+  _ap_id="$1"
+  is_valid_profile_id "$_ap_id" || { echo "error: invalid profile id" >&2; return 1; }
+  _ap_newf="$PROFILES_DIR/${_ap_id}.yaml.new"
+  [ -s "$_ap_newf" ] || { echo "error: 配置内容不能为空" >&2; return 1; }
+
+  _ap_cand="$RUN_DIR/edit_${_ap_id}.rt.yaml"
+  build_runtime_cfg "$_ap_cand" "$_ap_newf" || { rm -f "$_ap_newf" "$_ap_cand"; return 1; }
+  if [ -x "$BIN" ]; then
+    validate_runtime_cfg "$_ap_cand" || { rm -f "$_ap_newf" "$_ap_cand"; return 1; }
+  fi
+  rm -f "$_ap_cand"
+
+  if [ -s "$PROFILES_DIR/${_ap_id}.yaml" ]; then
+    cp -f "$PROFILES_DIR/${_ap_id}.yaml" "$PROFILES_DIR/${_ap_id}.yaml.bak"
+  fi
+  mv -f "$_ap_newf" "$PROFILES_DIR/${_ap_id}.yaml"
+  chmod 644 "$PROFILES_DIR/${_ap_id}.yaml" 2>/dev/null
+
+  _ap_mf="$PROFILES_DIR/${_ap_id}.meta"
+  if [ -f "$_ap_mf" ]; then
+    meta_write "$_ap_id" "$(meta_get "$_ap_mf" type)" "$(meta_get "$_ap_mf" name)" "$(meta_get "$_ap_mf" url)" \
+      "$(meta_get "$_ap_mf" ua)" "$(meta_get "$_ap_mf" fetch_mode)" "$(date +%s 2>/dev/null || echo 0)" \
+      "$(meta_get "$_ap_mf" userinfo)" "$(meta_get "$_ap_mf" interval)" ""
+  fi
+
+  if [ "$(active_profile_id)" = "$_ap_id" ]; then
+    if [ -s "$CFG" ]; then cp -f "$CFG" "$CFG.bak"; fi
+    cp -f "$PROFILES_DIR/${_ap_id}.yaml" "$CFG"
+    if is_running; then
+      reload_cfg
+      return $?
+    fi
+  fi
+  echo "applied:$_ap_id"
+}
+
+profile_delete() {
+  profiles_init
+  _del_id="$1"
+  is_valid_profile_id "$_del_id" || { echo "error: invalid profile id" >&2; return 1; }
+  _del_cnt=0
+  for _del_mf in "$PROFILES_DIR"/*.meta; do
+    [ -f "$_del_mf" ] && _del_cnt=$((_del_cnt+1))
+  done
+  if [ "$_del_cnt" -le 1 ]; then
+    echo "error: 至少保留一个配置文件" >&2
+    return 1
+  fi
+  _del_was_active=0
+  [ "$(active_profile_id)" = "$_del_id" ] && _del_was_active=1
+  rm -f "$PROFILES_DIR/${_del_id}.meta" "$PROFILES_DIR/${_del_id}.yaml" "$PROFILES_DIR/${_del_id}.yaml.bak"
+  if [ "$_del_was_active" -eq 1 ]; then
+    _del_next="$(active_profile_id)"
+    profile_use "$_del_next" >/dev/null 2>&1 || printf '%s\n' "$_del_next" > "$ACTIVE_PROFILE_FILE"
+  fi
+  echo "deleted:$_del_id"
 }
 
 # List installed packages with UID and user/system flag (pkg|uid|is_user).
@@ -1211,6 +1611,13 @@ case "$1" in
     fi
     ;;
   info) print_info ;;
+  profiles_list) profiles_list ;;
+  profile_save_meta) profile_save_meta "$2" "$3" "$4" "$5" "$6" "$7" "$8" ;;
+  profile_update) profile_update "$2" ;;
+  profile_update_all) profile_update_all ;;
+  profile_use) profile_use "$2" ;;
+  profile_apply_yaml) profile_apply_yaml "$2" ;;
+  profile_delete) profile_delete "$2" ;;
   apps) list_apps ;;
   diag) print_diag ;;
   sync_tether) sync_tether; echo "synced" ;;
@@ -1219,7 +1626,7 @@ case "$1" in
   cleanup) stop_netwatch; cleanup_tether; cleanup_ipv6; cleanup_rules; echo "cleaned" ;;
   netwatch) netwatch_loop ;;
   *)
-    echo "usage: $0 {start|stop|restart|toggle|pause|resume|reload|mode <rule|global|direct>|check|status|info|apps|diag|sync_tether|sync_ipv6|cleanup}"
+    echo "usage: $0 {start|stop|restart|toggle|pause|resume|reload|mode <rule|global|direct>|check|status|info|profiles_list|profile_save_meta|profile_update|profile_update_all|profile_use|profile_apply_yaml|profile_delete|apps|diag|sync_tether|sync_ipv6|cleanup}"
     exit 1
     ;;
 esac
