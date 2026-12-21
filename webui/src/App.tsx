@@ -1,18 +1,18 @@
 import * as React from "react"
 import { cn } from "cn"
 import {
-  Grid2x2Icon,
   HomeIcon,
   LayersIcon,
   RefreshCwIcon,
+  SettingsIcon,
   TerminalIcon,
 } from "lucide-react"
 
-import { AppsTab } from "@/components/apps-tab"
 import { DashboardSheet } from "@/components/dashboard-sheet"
 import { OpsTab } from "@/components/ops-tab"
 import { OverviewTab } from "@/components/overview-tab"
 import { ProfilesTab } from "@/components/profiles-tab"
+import { SettingsTab } from "@/components/settings-tab"
 import { ThemeToggleButton } from "@/components/theme-toggle"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -63,6 +63,7 @@ const DEFAULT_INFO: SystemInfo = {
   activeProfileName: "默认配置",
   activeProfileType: "local",
   profileCount: 1,
+  overrideCount: 0,
 }
 
 export function App() {
@@ -363,11 +364,11 @@ export function App() {
                     <span>订阅与配置</span>
                   </TabsTrigger>
                   <TabsTrigger
-                    value="apps"
+                    value="settings"
                     className="flex h-full flex-col items-center justify-center gap-0.5 text-[11px] md:flex-row md:gap-1.5 md:px-3.5 md:text-sm"
                   >
-                    <Grid2x2Icon className="size-4" />
-                    <span>分应用</span>
+                    <SettingsIcon className="size-4" />
+                    <span>设置</span>
                   </TabsTrigger>
                   <TabsTrigger
                     value="ops"
@@ -423,9 +424,10 @@ export function App() {
                     />
                   </TabsContent>
 
-                  <TabsContent value="apps" className="mt-0 w-full">
-                    <AppsTab
-                      initialMode={info.perappMode}
+                  <TabsContent value="settings" className="mt-0 w-full">
+                    <SettingsTab
+                      initialPerAppMode={info.perappMode}
+                      perAppCount={info.perappCount}
                       onRefreshInfo={() => refreshInfo(false)}
                     />
                   </TabsContent>

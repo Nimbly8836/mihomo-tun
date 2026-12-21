@@ -61,13 +61,15 @@ cp -f "$MODPATH/config.example.yaml" "$DIR/config.example.yaml"
 chmod 755 "$DIR/ctl.sh" "$DIR/update_core.sh" "$MODPATH/action.sh" "$MODPATH/service.sh" "$MODPATH/uninstall.sh" 2>/dev/null
 
 # Never overwrite the user's config.yaml! Create from example only on brand-new install.
+BRAND_NEW=0
 if [ ! -f "$DIR/data/config.yaml" ]; then
   if [ -f "$DIR/config.yaml" ] && [ ! -L "$DIR/config.yaml" ]; then
     mv -f "$DIR/config.yaml" "$DIR/data/config.yaml"
     ui_print "- 已迁移现有 config.yaml -> data/config.yaml"
   else
+    BRAND_NEW=1
     cp -f "$MODPATH/config.example.yaml" "$DIR/data/config.yaml"
-    ui_print "- 已生成示例配置：$DIR/config.yaml（请替换为你的配置）"
+    ui_print "- 已生成示例配置：$DIR/config.yaml（请在 WebUI 添加订阅或替换为你的配置）"
   fi
 else
   ui_print "- 保留你的自写配置：$DIR/config.yaml"
@@ -80,8 +82,11 @@ ln -sf "$DIR/data/config.yaml" "$DIR/config.yaml" 2>/dev/null
 [ -f "$DIR/tether_mode" ] || printf 'proxy\n' > "$DIR/tether_mode"
 [ -f "$DIR/perapp_mode" ] || printf 'off\n' > "$DIR/perapp_mode"
 [ -f "$DIR/perapp_packages" ] || : > "$DIR/perapp_packages"
-[ -f "$DIR/auto_start" ] || printf '1\n' > "$DIR/auto_start"
+# Do NOT hijack networking on first reboot before user configures a subscription/config.
+if [ "$BRAND_NEW" -eq 0 ] && [ ! -f "$DIR/auto_start" ]; then
+  : # preserve user's existing auto_start choice
+fi
 
-ui_print "- 完成！重启手机后生效"
+ui_print "- 完成！重启后进入 WebUI 添加订阅/配置并点击启动"
 ui_print "- 配置文件位置：$DIR/config.yaml"
 ui_print "- 命令行启停：su -c 'sh $DIR/ctl.sh start|stop|toggle'"

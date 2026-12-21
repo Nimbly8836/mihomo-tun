@@ -5,6 +5,42 @@ export type UiPreset = "config" | "zashboard" | "metacubexd" | "yacd" | "custom"
 export type ProfileType = "remote" | "local"
 export type FetchMode = "auto" | "direct" | "proxy"
 
+export type OverrideBool = "config" | "true" | "false"
+export type OverrideTunStack = "config" | "mixed" | "system" | "gvisor"
+export type OverrideTunMtu = "config" | "9000" | "1500" | "1400" | "1280"
+export type OverrideFindProcess = "config" | "strict" | "always" | "off"
+export type OverrideLogLevel =
+  | "config"
+  | "silent"
+  | "error"
+  | "warning"
+  | "info"
+  | "debug"
+
+export interface RuntimeOverrides {
+  ipv6: OverrideBool
+  tunStack: OverrideTunStack
+  strictRoute: OverrideBool
+  tunMtu: OverrideTunMtu
+  allowLan: OverrideBool
+  tcpConcurrent: OverrideBool
+  unifiedDelay: OverrideBool
+  findProcessMode: OverrideFindProcess
+  logLevel: OverrideLogLevel
+}
+
+export const DEFAULT_OVERRIDES: RuntimeOverrides = {
+  ipv6: "config",
+  tunStack: "config",
+  strictRoute: "config",
+  tunMtu: "config",
+  allowLan: "config",
+  tcpConcurrent: "config",
+  unifiedDelay: "config",
+  findProcessMode: "config",
+  logLevel: "config",
+}
+
 export interface SystemInfo {
   running: boolean
   paused: boolean
@@ -29,6 +65,7 @@ export interface SystemInfo {
   activeProfileName: string
   activeProfileType: ProfileType
   profileCount: number
+  overrideCount: number
 }
 
 export interface TrafficInfo {

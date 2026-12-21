@@ -6,10 +6,10 @@ mixed-port: 7890
 allow-lan: false
 mode: rule
 log-level: info
-ipv6: true
+ipv6: false
 unified-delay: true
 tcp-concurrent: true
-find-process-mode: always
+find-process-mode: strict
 
 external-controller: 127.0.0.1:9090
 secret: ""
@@ -33,6 +33,7 @@ tun:
   auto-detect-interface: false
   dns-hijack:
     - any:53
+    - tcp://any:53
   mtu: 9000
 
 dns:
@@ -40,10 +41,28 @@ dns:
   listen: 127.0.0.1:1053
   enhanced-mode: fake-ip
   fake-ip-range: 198.18.0.1/16
+  fake-ip-filter:
+    - "*.lan"
+    - "*.local"
+    - "localhost.ptlogin2.qq.com"
+    - "+.msftconnecttest.com"
+    - "+.msftncsi.com"
+    - "connectivitycheck.gstatic.com"
+    - "connectivitycheck.android.com"
+    - "connect.rom.miui.com"
+    - "captive.apple.com"
+    - "time.*.com"
+    - "ntp.*.com"
+    - "dns.alidns.com"
+    - "doh.pub"
+    - "dns.google"
+    - "cloudflare-dns.com"
   default-nameserver:
     - 223.5.5.5
     - 119.29.29.29
   nameserver:
+    - 223.5.5.5
+    - 119.29.29.29
     - https://dns.alidns.com/dns-query
     - https://doh.pub/dns-query
 

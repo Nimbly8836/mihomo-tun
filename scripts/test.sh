@@ -157,4 +157,104 @@ sh -eu -c '
 '
 echo "  ok: multi-profile & subscription backend tests passed"
 
+echo "==> 5. ctl.sh runtime behavior overrides tests"
+cat > "$SANDBOX/data/config.yaml" <<'YAML'
+mixed-port: 7897
+allow-lan: true
+ipv6: true
+log-level: info
+tun:
+  enable: true
+  stack: system
+  strict-route: true
+  mtu: 9000
+rules:
+  - MATCH,DIRECT
+YAML
+OV_ORIG_SHA="$(sha256sum "$SANDBOX/data/config.yaml" | cut -d' ' -f1)"
+cat > "$SANDBOX/overrides.conf" <<'OV'
+ipv6=false
+tun_stack=gvisor
+strict_route=false
+tun_mtu=1500
+allow_lan=false
+tcp_concurrent=true
+unified_delay=true
+find_process_mode=off
+log_level=debug
+OV
+sh -eu -c '
+  . "'"$SANDBOX"'/lib.sh"
+  [ "$(overrides_active_count)" = "9" ]
+  ipv6_disabled
+  build_runtime_cfg "'"$SANDBOX"'/run/runtime.ov.yaml"
+'
+OV_OUT="$SANDBOX/run/runtime.ov.yaml"
+grep -q '^ipv6: false$' "$OV_OUT"
+! grep -q '^ipv6: true$' "$OV_OUT"
+grep -q '^allow-lan: false$' "$OV_OUT"
+grep -q '^tcp-concurrent: true$' "$OV_OUT"
+grep -q '^unified-delay: true$' "$OV_OUT"
+grep -q '^find-process-mode: off$' "$OV_OUT"
+grep -q '^log-level: debug$' "$OV_OUT"
+grep -q '^  stack: gvisor$' "$OV_OUT"
+grep -q '^  strict-route: false$' "$OV_OUT"
+grep -q '^  mtu: 1500$' "$OV_OUT"
+[ "$(sha256sum "$SANDBOX/data/config.yaml" | cut -d' ' -f1)" = "$OV_ORIG_SHA" ]
+echo "  ok: runtime behavior overrides tests passed"
+
+echo "==> 6. Android DNS hijack / fallback & routing-mark safety tests"
+rm -f "$SANDBOX/overrides.conf" "$SANDBOX/perapp_mode" "$SANDBOX/perapp_packages"
+
+# 6a. Subscription with NO dns: and NO tun: must get working fallback dns + tcp/udp dns-hijack
+cat > "$SANDBOX/data/config.yaml" <<'YAML'
+mixed-port: 7890
+proxies: []
+rules:
+  - MATCH,DIRECT
+YAML
+sh -eu -c '
+  . "'"$SANDBOX"'/lib.sh"
+  build_runtime_cfg "'"$SANDBOX"'/run/runtime.nodns.yaml"
+'
+grep -q '^dns:$' "$SANDBOX/run/runtime.nodns.yaml"
+grep -q '^  enable: true$' "$SANDBOX/run/runtime.nodns.yaml"
+grep -q '^    - any:53$' "$SANDBOX/run/runtime.nodns.yaml"
+grep -q '^    - tcp://any:53$' "$SANDBOX/run/runtime.nodns.yaml"
+grep -q 'connectivitycheck.gstatic.com' "$SANDBOX/run/runtime.nodns.yaml"
+
+# 6b. Config with dns.enable: false + tun without dns-hijack must enable dns & inject dns-hijack
+cat > "$SANDBOX/data/config.yaml" <<'YAML'
+mixed-port: 7890
+tun:
+  enable: true
+  stack: mixed
+dns:
+  enable: false
+  nameserver:
+    - 223.5.5.5
+rules:
+  - MATCH,DIRECT
+YAML
+sh -eu -c '
+  . "'"$SANDBOX"'/lib.sh"
+  build_runtime_cfg "'"$SANDBOX"'/run/runtime.fixdns.yaml"
+'
+! grep -q '^  enable: false$' "$SANDBOX/run/runtime.fixdns.yaml"
+grep -q '^  dns-hijack:$' "$SANDBOX/run/runtime.fixdns.yaml"
+grep -q '^    - tcp://any:53$' "$SANDBOX/run/runtime.fixdns.yaml"
+grep -q '^    - 223.5.5.5$' "$SANDBOX/run/runtime.fixdns.yaml"
+
+# 6c. Non-zero lower-16-bit routing-mark (e.g. 6666) must NOT pass mark_routing_ready on Android
+sh -eu -c '
+  . "'"$SANDBOX"'/lib.sh"
+  SELF_MARK_DEC=6666
+  MOCK_R4="$(printf "8920: from all fwmark 0x1a0a/0x1a0a goto 9010\n31000: from all fwmark 0x0/0xffff lookup wlan0\n")"
+  ! mark_routing_ready "{\"routing-mark\":6666}" "$MOCK_R4" ""
+  SELF_MARK_DEC=16777216
+  MOCK_R4_OK="$(printf "8920: from all fwmark 0x1000000/0x1000000 goto 9010\n19000: from all fwmark 0x0/0xffff lookup wlan0\n")"
+  mark_routing_ready "{\"routing-mark\":16777216}" "$MOCK_R4_OK" ""
+'
+echo "  ok: Android DNS & routing-mark safety tests passed"
+
 echo "ALL TESTS PASSED!"

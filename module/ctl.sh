@@ -2,10 +2,22 @@
 # Mihomo TUN runtime controller — zero-modification passthrough for user config.yaml.
 # All runtime patching (minimal TUN/mark/controller + optional per-app UIDs) is written
 # exclusively to $DIR/run/runtime.yaml; $DIR/data/config.yaml is NEVER modified by ctl.sh.
+# Always keep /system/bin ahead of root manager BusyBox bins so Android's /system/bin/ip
+# (which understands /data/misc/net/rt_tables and fwmark mask/goto) is NEVER shadowed by BusyBox ip.
 for _d in /data/adb/ksu/bin /data/adb/ap/bin /data/adb/magisk; do
-  [ -d "$_d" ] && PATH="$_d:$PATH"
+  [ -d "$_d" ] && PATH="$PATH:$_d"
 done
 export PATH
+
+if [ -x /system/bin/ip ]; then
+  ip() { /system/bin/ip "$@"; }
+fi
+if [ -x /system/bin/iptables ]; then
+  iptables() { /system/bin/iptables "$@"; }
+fi
+if [ -x /system/bin/ip6tables ]; then
+  ip6tables() { /system/bin/ip6tables "$@"; }
+fi
 
 DIR=/data/adb/mihomo_tun
 BIN=$DIR/bin/mihomo
@@ -23,6 +35,7 @@ LAST_UPLINK_FILE=$RUN_DIR/last_uplink
 TETHER_MODE_FILE=$DIR/tether_mode
 PERAPP_MODE_FILE=$DIR/perapp_mode
 PERAPP_PKGS_FILE=$DIR/perapp_packages
+OVERRIDES_FILE=$DIR/overrides.conf
 PROFILES_DIR=$DIR/profiles
 ACTIVE_PROFILE_FILE=$DIR/active_profile
 
@@ -140,6 +153,58 @@ perapp_mode() {
   esac
 }
 
+ov_get() {
+  _ov_k="$1"
+  _ov_v=""
+  if [ -f "$OVERRIDES_FILE" ]; then
+    _ov_v=$(sed -n "s/^${_ov_k}=//p" "$OVERRIDES_FILE" 2>/dev/null | head -n 1 | tr -d '\r\n ')
+  fi
+  case "$_ov_k" in
+    ipv6|strict_route|allow_lan|tcp_concurrent|unified_delay)
+      case "$_ov_v" in true|false) echo "$_ov_v" ;; *) echo "config" ;; esac ;;
+    tun_stack)
+      case "$_ov_v" in mixed|system|gvisor) echo "$_ov_v" ;; *) echo "config" ;; esac ;;
+    tun_mtu)
+      case "$_ov_v" in 9000|1500|1400|1280) echo "$_ov_v" ;; *) echo "config" ;; esac ;;
+    find_process_mode)
+      case "$_ov_v" in strict|always|off) echo "$_ov_v" ;; *) echo "config" ;; esac ;;
+    log_level)
+      case "$_ov_v" in silent|error|warning|info|debug) echo "$_ov_v" ;; *) echo "config" ;; esac ;;
+    *) echo "config" ;;
+  esac
+}
+
+overrides_get() {
+  for _ok in ipv6 tun_stack strict_route tun_mtu allow_lan tcp_concurrent unified_delay find_process_mode log_level; do
+    echo "${_ok}=$(ov_get "$_ok")"
+  done
+}
+
+overrides_active_count() {
+  _oc=0
+  for _ok in ipv6 tun_stack strict_route tun_mtu allow_lan tcp_concurrent unified_delay find_process_mode log_level; do
+    [ "$(ov_get "$_ok")" != "config" ] && _oc=$((_oc+1))
+  done
+  echo "$_oc"
+}
+
+overrides_apply() {
+  if [ -f "$OVERRIDES_FILE.new" ]; then
+    if [ -f "$OVERRIDES_FILE" ]; then cp -f "$OVERRIDES_FILE" "$OVERRIDES_FILE.bak"; fi
+    mv -f "$OVERRIDES_FILE.new" "$OVERRIDES_FILE"
+  fi
+  if ! reload_cfg; then
+    if [ -f "$OVERRIDES_FILE.bak" ]; then
+      mv -f "$OVERRIDES_FILE.bak" "$OVERRIDES_FILE"
+    else
+      rm -f "$OVERRIDES_FILE"
+    fi
+    return 1
+  fi
+  rm -f "$OVERRIDES_FILE.bak"
+  return 0
+}
+
 # Resolve configured package names -> deduplicated numeric UIDs.
 # Reads /data/system/packages.list first (fast, works at early boot before pm is ready),
 # falling back to `pm list packages -U`.
@@ -202,6 +267,19 @@ build_runtime_cfg() {
   HAS_TUN=0
   grep -qE '^tun:[[:space:]]*(#.*)?$|^tun:[[:space:]]*\{[[:space:]]*\}' "$CLEAN" 2>/dev/null && HAS_TUN=1
 
+  HAS_DNS=0
+  grep -qE '^dns:[[:space:]]*(#.*)?$|^dns:[[:space:]]*\{[[:space:]]*\}' "$CLEAN" 2>/dev/null && HAS_DNS=1
+
+  OV_IPV6="$(ov_get ipv6)"
+  OV_TUN_STACK="$(ov_get tun_stack)"
+  OV_STRICT_ROUTE="$(ov_get strict_route)"
+  OV_TUN_MTU="$(ov_get tun_mtu)"
+  OV_ALLOW_LAN="$(ov_get allow_lan)"
+  OV_TCP_CONC="$(ov_get tcp_concurrent)"
+  OV_UNIFIED_DELAY="$(ov_get unified_delay)"
+  OV_FIND_PROC="$(ov_get find_process_mode)"
+  OV_LOG_LEVEL="$(ov_get log_level)"
+
   PMODE="$(perapp_mode)"
   PUIDS="$(resolve_perapp_uids)"
   APPLY_UIDS=0
@@ -213,6 +291,33 @@ build_runtime_cfg() {
     APPLY_UIDS=1
     UID_KEY="include-uid"
   fi
+
+  strip_overridden_top_keys() {
+    while IFS= read -r _sline || [ -n "$_sline" ]; do
+      if [ "$HAS_CTRL" -eq 0 ]; then
+        case "$_sline" in external-controller:*) continue ;; esac
+      fi
+      if [ "$OV_IPV6" != "config" ]; then
+        case "$_sline" in ipv6:*) continue ;; esac
+      fi
+      if [ "$OV_ALLOW_LAN" != "config" ]; then
+        case "$_sline" in allow-lan:*) continue ;; esac
+      fi
+      if [ "$OV_TCP_CONC" != "config" ]; then
+        case "$_sline" in tcp-concurrent:*) continue ;; esac
+      fi
+      if [ "$OV_UNIFIED_DELAY" != "config" ]; then
+        case "$_sline" in unified-delay:*) continue ;; esac
+      fi
+      if [ "$OV_FIND_PROC" != "config" ]; then
+        case "$_sline" in find-process-mode:*) continue ;; esac
+      fi
+      if [ "$OV_LOG_LEVEL" != "config" ]; then
+        case "$_sline" in log-level:*) continue ;; esac
+      fi
+      printf '%s\n' "$_sline"
+    done
+  }
 
   {
     if [ "$HAS_CTRL" -eq 0 ]; then
@@ -227,16 +332,38 @@ build_runtime_cfg() {
         echo "external-ui-url: https://github.com/Nimbly8836/FlDash/releases/latest/download/dist.zip"
       fi
     fi
+    [ "$OV_IPV6" != "config" ] && echo "ipv6: $OV_IPV6"
+    [ "$OV_ALLOW_LAN" != "config" ] && echo "allow-lan: $OV_ALLOW_LAN"
+    [ "$OV_TCP_CONC" != "config" ] && echo "tcp-concurrent: $OV_TCP_CONC"
+    [ "$OV_UNIFIED_DELAY" != "config" ] && echo "unified-delay: $OV_UNIFIED_DELAY"
+    [ "$OV_FIND_PROC" != "config" ] && echo "find-process-mode: $OV_FIND_PROC"
+    [ "$OV_LOG_LEVEL" != "config" ] && echo "log-level: $OV_LOG_LEVEL"
 
     if [ "$HAS_TUN" -eq 1 ]; then
       IN_TUN=0
+      IN_DNS=0
       SKIP_UID=0
-      T_EN=0; T_AR=0; T_AD=0; T_DEV=0; T_IND="  "
+      T_EN=0; T_AR=0; T_AD=0; T_DEV=0; T_DNS=0; T_STK=0; T_SR=0; T_MTU=0; T_IND="  "
+      D_EN=0; D_NS=0; D_IND="  "
       flush_tun_tail() {
         [ "$T_EN" -eq 0 ] && printf '%senable: true\n' "$T_IND"
         [ "$T_DEV" -eq 0 ] && printf '%sdevice: mihomo0\n' "$T_IND"
         [ "$T_AR" -eq 0 ] && printf '%sauto-route: true\n' "$T_IND"
         [ "$T_AD" -eq 0 ] && printf '%sauto-detect-interface: false\n' "$T_IND"
+        if [ "$T_DNS" -eq 0 ]; then
+          printf '%sdns-hijack:\n' "$T_IND"
+          printf '%s  - any:53\n' "$T_IND"
+          printf '%s  - tcp://any:53\n' "$T_IND"
+        fi
+        if [ "$OV_TUN_STACK" != "config" ] && [ "$T_STK" -eq 0 ]; then
+          printf '%sstack: %s\n' "$T_IND" "$OV_TUN_STACK"
+        fi
+        if [ "$OV_STRICT_ROUTE" != "config" ] && [ "$T_SR" -eq 0 ]; then
+          printf '%sstrict-route: %s\n' "$T_IND" "$OV_STRICT_ROUTE"
+        fi
+        if [ "$OV_TUN_MTU" != "config" ] && [ "$T_MTU" -eq 0 ]; then
+          printf '%smtu: %s\n' "$T_IND" "$OV_TUN_MTU"
+        fi
         if [ "$APPLY_UIDS" -eq 1 ]; then
           printf '%s%s:\n' "$T_IND" "$UID_KEY"
           for u in $PUIDS; do
@@ -244,30 +371,21 @@ build_runtime_cfg() {
           done
         fi
       }
-      while IFS= read -r line || [ -n "$line" ]; do
-        if [ "$HAS_CTRL" -eq 0 ]; then
-          case "$line" in external-controller:*) continue ;; esac
+      flush_dns_tail() {
+        [ "$D_EN" -eq 0 ] && printf '%senable: true\n' "$D_IND"
+        if [ "$D_NS" -eq 0 ]; then
+          printf '%snameserver:\n' "$D_IND"
+          printf '%s  - 223.5.5.5\n' "$D_IND"
+          printf '%s  - 119.29.29.29\n' "$D_IND"
         fi
-        if [ "$IN_TUN" -eq 0 ]; then
-          case "$line" in
-            tun:*"{}"*)
-              echo "tun:"
-              IN_TUN=1
-              continue
-              ;;
-            tun:*)
-              echo "$line"
-              IN_TUN=1
-              continue
-              ;;
-          esac
-          printf '%s\n' "$line"
-        else
+      }
+      while IFS= read -r line || [ -n "$line" ]; do
+        if [ "$IN_TUN" -eq 1 ]; then
           case "$line" in
             ""|" "*|"	"*|"#"*)
               case "$line" in
                 " "*|"	"*)
-                  if [ "$T_EN" -eq 0 ] && [ "$T_AR" -eq 0 ] && [ "$T_AD" -eq 0 ] && [ "$T_DEV" -eq 0 ]; then
+                  if [ "$T_EN" -eq 0 ] && [ "$T_AR" -eq 0 ] && [ "$T_AD" -eq 0 ] && [ "$T_DEV" -eq 0 ] && [ "$T_DNS" -eq 0 ] && [ "$T_STK" -eq 0 ] && [ "$T_SR" -eq 0 ] && [ "$T_MTU" -eq 0 ]; then
                     _lead=$(printf '%s' "$line" | sed -n 's/^\([[:space:]][[:space:]]*\)[A-Za-z0-9_<-].*/\1/p')
                     [ -n "$_lead" ] && T_IND="$_lead"
                   fi
@@ -298,6 +416,32 @@ build_runtime_cfg() {
                       T_AD=1; printf '%sauto-detect-interface: false\n' "$T_IND"; continue ;;
                     "${T_IND}device:"*)
                       T_DEV=1; printf '%s\n' "$line"; continue ;;
+                    "${T_IND}dns-hijack:"*)
+                      T_DNS=1; printf '%s\n' "$line"; continue ;;
+                    "${T_IND}stack:"*)
+                      T_STK=1
+                      if [ "$OV_TUN_STACK" != "config" ]; then
+                        printf '%sstack: %s\n' "$T_IND" "$OV_TUN_STACK"
+                      else
+                        printf '%s\n' "$line"
+                      fi
+                      continue ;;
+                    "${T_IND}strict-route:"*)
+                      T_SR=1
+                      if [ "$OV_STRICT_ROUTE" != "config" ]; then
+                        printf '%sstrict-route: %s\n' "$T_IND" "$OV_STRICT_ROUTE"
+                      else
+                        printf '%s\n' "$line"
+                      fi
+                      continue ;;
+                    "${T_IND}mtu:"*)
+                      T_MTU=1
+                      if [ "$OV_TUN_MTU" != "config" ]; then
+                        printf '%smtu: %s\n' "$T_IND" "$OV_TUN_MTU"
+                      else
+                        printf '%s\n' "$line"
+                      fi
+                      continue ;;
                   esac
                   ;;
                 "")
@@ -305,39 +449,191 @@ build_runtime_cfg() {
                   ;;
               esac
               printf '%s\n' "$line"
+              continue
               ;;
             *)
               SKIP_UID=0
               flush_tun_tail
               IN_TUN=0
+              ;;
+          esac
+        elif [ "$IN_DNS" -eq 1 ]; then
+          case "$line" in
+            ""|" "*|"	"*|"#"*)
+              case "$line" in
+                " "*|"	"*)
+                  if [ "$D_EN" -eq 0 ] && [ "$D_NS" -eq 0 ]; then
+                    _lead=$(printf '%s' "$line" | sed -n 's/^\([[:space:]][[:space:]]*\)[A-Za-z0-9_<-].*/\1/p')
+                    [ -n "$_lead" ] && D_IND="$_lead"
+                  fi
+                  case "$line" in
+                    "${D_IND}enable:"*)
+                      D_EN=1; printf '%senable: true\n' "$D_IND"; continue ;;
+                    "${D_IND}nameserver:"*)
+                      D_NS=1; printf '%s\n' "$line"; continue ;;
+                  esac
+                  ;;
+              esac
               printf '%s\n' "$line"
+              continue
+              ;;
+            *)
+              flush_dns_tail
+              IN_DNS=0
               ;;
           esac
         fi
+
+        if [ "$HAS_CTRL" -eq 0 ]; then
+          case "$line" in external-controller:*) continue ;; esac
+        fi
+        [ "$OV_IPV6" != "config" ] && case "$line" in ipv6:*) continue ;; esac
+        [ "$OV_ALLOW_LAN" != "config" ] && case "$line" in allow-lan:*) continue ;; esac
+        [ "$OV_TCP_CONC" != "config" ] && case "$line" in tcp-concurrent:*) continue ;; esac
+        [ "$OV_UNIFIED_DELAY" != "config" ] && case "$line" in unified-delay:*) continue ;; esac
+        [ "$OV_FIND_PROC" != "config" ] && case "$line" in find-process-mode:*) continue ;; esac
+        [ "$OV_LOG_LEVEL" != "config" ] && case "$line" in log-level:*) continue ;; esac
+        case "$line" in
+          tun:*"{}"*)
+            echo "tun:"
+            IN_TUN=1
+            continue
+            ;;
+          tun:*)
+            echo "$line"
+            IN_TUN=1
+            continue
+            ;;
+          dns:*"{}"*)
+            echo "dns:"
+            IN_DNS=1
+            continue
+            ;;
+          dns:*)
+            echo "$line"
+            IN_DNS=1
+            continue
+            ;;
+        esac
+        printf '%s\n' "$line"
       done < "$CLEAN"
-      [ "$IN_TUN" -eq 1 ] && flush_tun_tail
+      if [ "$IN_TUN" -eq 1 ]; then flush_tun_tail; fi
+      if [ "$IN_DNS" -eq 1 ]; then flush_dns_tail; fi
     else
-      if [ "$HAS_CTRL" -eq 0 ]; then
-        grep -v '^external-controller:' "$CLEAN"
+      if [ "$HAS_DNS" -eq 1 ]; then
+        IN_DNS=0; D_EN=0; D_NS=0; D_IND="  "
+        flush_dns_tail() {
+          [ "$D_EN" -eq 0 ] && printf '%senable: true\n' "$D_IND"
+          if [ "$D_NS" -eq 0 ]; then
+            printf '%snameserver:\n' "$D_IND"
+            printf '%s  - 223.5.5.5\n' "$D_IND"
+            printf '%s  - 119.29.29.29\n' "$D_IND"
+          fi
+        }
+        strip_overridden_top_keys < "$CLEAN" | {
+          while IFS= read -r line || [ -n "$line" ]; do
+            if [ "$IN_DNS" -eq 1 ]; then
+              case "$line" in
+                ""|" "*|"	"*|"#"*)
+                  case "$line" in
+                    " "*|"	"*)
+                      if [ "$D_EN" -eq 0 ] && [ "$D_NS" -eq 0 ]; then
+                        _lead=$(printf '%s' "$line" | sed -n 's/^\([[:space:]][[:space:]]*\)[A-Za-z0-9_<-].*/\1/p')
+                        [ -n "$_lead" ] && D_IND="$_lead"
+                      fi
+                      case "$line" in
+                        "${D_IND}enable:"*)
+                          D_EN=1; printf '%senable: true\n' "$D_IND"; continue ;;
+                        "${D_IND}nameserver:"*)
+                          D_NS=1; printf '%s\n' "$line"; continue ;;
+                      esac
+                      ;;
+                  esac
+                  printf '%s\n' "$line"
+                  continue
+                  ;;
+                *)
+                  flush_dns_tail
+                  IN_DNS=0
+                  ;;
+              esac
+            fi
+            case "$line" in
+              dns:*"{}"*)
+                echo "dns:"
+                IN_DNS=1
+                continue
+                ;;
+              dns:*)
+                echo "$line"
+                IN_DNS=1
+                continue
+                ;;
+            esac
+            printf '%s\n' "$line"
+          done
+          if [ "$IN_DNS" -eq 1 ]; then flush_dns_tail; fi
+        }
       else
-        cat "$CLEAN"
+        strip_overridden_top_keys < "$CLEAN"
       fi
+      _eff_stack="mixed"
+      [ "$OV_TUN_STACK" != "config" ] && _eff_stack="$OV_TUN_STACK"
+      _eff_mtu="9000"
+      [ "$OV_TUN_MTU" != "config" ] && _eff_mtu="$OV_TUN_MTU"
       echo ""
       echo "tun:"
       echo "  enable: true"
-      echo "  stack: mixed"
+      echo "  stack: $_eff_stack"
       echo "  device: mihomo0"
       echo "  auto-route: true"
       echo "  auto-detect-interface: false"
+      if [ "$OV_STRICT_ROUTE" != "config" ]; then
+        echo "  strict-route: $OV_STRICT_ROUTE"
+      fi
       echo "  dns-hijack:"
       echo "    - any:53"
-      echo "  mtu: 9000"
+      echo "    - tcp://any:53"
+      echo "  mtu: $_eff_mtu"
       if [ "$APPLY_UIDS" -eq 1 ]; then
         printf '  %s:\n' "$UID_KEY"
         for u in $PUIDS; do
           printf '    - %s\n' "$u"
         done
       fi
+    fi
+
+    if [ "$HAS_DNS" -eq 0 ]; then
+      echo ""
+      echo "dns:"
+      echo "  enable: true"
+      echo "  listen: 127.0.0.1:1053"
+      echo "  enhanced-mode: fake-ip"
+      echo "  fake-ip-range: 198.18.0.1/16"
+      echo "  fake-ip-filter:"
+      echo "    - '*.lan'"
+      echo "    - '*.local'"
+      echo "    - 'localhost.ptlogin2.qq.com'"
+      echo "    - '+.msftconnecttest.com'"
+      echo "    - '+.msftncsi.com'"
+      echo "    - 'connectivitycheck.gstatic.com'"
+      echo "    - 'connectivitycheck.android.com'"
+      echo "    - 'connect.rom.miui.com'"
+      echo "    - 'captive.apple.com'"
+      echo "    - 'time.*.com'"
+      echo "    - 'ntp.*.com'"
+      echo "    - 'dns.alidns.com'"
+      echo "    - 'doh.pub'"
+      echo "    - 'dns.google'"
+      echo "    - 'cloudflare-dns.com'"
+      echo "  default-nameserver:"
+      echo "    - 223.5.5.5"
+      echo "    - 119.29.29.29"
+      echo "  nameserver:"
+      echo "    - 223.5.5.5"
+      echo "    - 119.29.29.29"
+      echo "    - https://dns.alidns.com/dns-query"
+      echo "    - https://doh.pub/dns-query"
     fi
   } > "$OUT"
   rm -f "$CLEAN"
@@ -407,6 +703,12 @@ cleanup_rules() {
   return 0
 }
 
+tun_nop_pref() {
+  _r="${1:-$(ip rule show 2>/dev/null)}"
+  _p=$(printf '%s\n' "$_r" | sed -n 's/^\([0-9][0-9]*\):[[:space:]]*from all nop.*/\1/p' | head -n 1)
+  echo "${_p:-9010}"
+}
+
 sync_self_bypass() {
   is_running || {
     while ip rule del pref 8920 2>/dev/null; do :; done
@@ -414,17 +716,19 @@ sync_self_bypass() {
     return 0
   }
   sb_r4="$(ip rule show 2>/dev/null)"
-  if printf '%s\n' "$sb_r4" | grep -q '^9010:'; then
+  sb_nop4="$(tun_nop_pref "$sb_r4")"
+  if printf '%s\n' "$sb_r4" | grep -q "^${sb_nop4}:"; then
     if ! printf '%s\n' "$sb_r4" | grep -q '^8920:'; then
-      ip rule add pref 8920 fwmark "$SELF_MARK/$SELF_MARK" goto 9010 2>/dev/null
+      ip rule add pref 8920 fwmark "$SELF_MARK/$SELF_MARK" goto "$sb_nop4" 2>/dev/null
     fi
   else
     while ip rule del pref 8920 2>/dev/null; do :; done
   fi
   sb_r6="$(ip -6 rule show 2>/dev/null)"
-  if printf '%s\n' "$sb_r6" | grep -q '^9010:'; then
+  sb_nop6="$(tun_nop_pref "$sb_r6")"
+  if printf '%s\n' "$sb_r6" | grep -q "^${sb_nop6}:"; then
     if ! printf '%s\n' "$sb_r6" | grep -q '^8920:'; then
-      ip -6 rule add pref 8920 fwmark "$SELF_MARK/$SELF_MARK" goto 9010 2>/dev/null
+      ip -6 rule add pref 8920 fwmark "$SELF_MARK/$SELF_MARK" goto "$sb_nop6" 2>/dev/null
     fi
   else
     while ip -6 rule del pref 8920 2>/dev/null; do :; done
@@ -436,8 +740,11 @@ has_self_bypass() {
   hb_r4="${1:-$(ip rule show 2>/dev/null)}"
   hb_r6="$2"
   printf '%s\n' "$hb_r4" | grep -q '^8920:' || return 1
-  if [ -n "$hb_r6" ] && printf '%s\n' "$hb_r6" | grep -q '^9010:'; then
-    printf '%s\n' "$hb_r6" | grep -q '^8920:' || return 1
+  if [ -n "$hb_r6" ]; then
+    hb_nop6="$(tun_nop_pref "$hb_r6")"
+    if printf '%s\n' "$hb_r6" | grep -q "^${hb_nop6}:"; then
+      printf '%s\n' "$hb_r6" | grep -q '^8920:' || return 1
+    fi
   fi
   return 0
 }
@@ -445,7 +752,7 @@ has_self_bypass() {
 has_kernel_default_routing() {
   kd_r4="$1"
   kd_r6="$2"
-  if printf '%s\n%s\n' "$kd_r4" "$kd_r6" | grep -Eq '^(31000|22000):.*fwmark 0x0/0xffff.*lookup'; then
+  if printf '%s\n%s\n' "$kd_r4" "$kd_r6" | grep -Eq '^(31000|22000|19000):.*fwmark 0x0/0xffff.*lookup'; then
     return 0
   fi
   ip -4 route show table main 2>/dev/null | grep -q '^default ' && return 0
@@ -455,13 +762,18 @@ has_kernel_default_routing() {
 
 mark_routing_ready() {
   mr_cfg="$1"; mr_r4="$2"; mr_r6="$3"
+  # Android netd matches fwmark 0x0/0xffff for default network; lower 16 bits MUST be 0.
+  [ $((SELF_MARK_DEC % 65536)) -eq 0 ] || return 1
   printf '%s' "$mr_cfg" | grep -Eq "\"routing-mark\":[[:space:]]*$SELF_MARK_DEC([^0-9]|$)" || return 1
   has_self_bypass "$mr_r4" "$mr_r6" || return 1
   has_kernel_default_routing "$mr_r4" "$mr_r6" || return 1
   return 0
 }
 
-ipv6_disabled() { grep -q 'IP-CIDR6,::/0,REJECT' "$(active_cfg_file)" 2>/dev/null; }
+ipv6_disabled() {
+  [ "$(ov_get ipv6)" = "false" ] && return 0
+  grep -q 'IP-CIDR6,::/0,REJECT' "$(active_cfg_file)" 2>/dev/null
+}
 
 block_tun_ipv6() {
   command -v ip6tables >/dev/null 2>&1 || return 0
@@ -690,7 +1002,7 @@ resolve_table_uplink() {
 
 default_uplink_from_rules() {
   du_r4="$1"; du_r6="$2"
-  for pref in 31000 22000; do
+  for pref in 31000 22000 19000; do
     for tbl in $(printf '%s\n' "$du_r4" | sed -n "s/^${pref}:.*lookup \([^ ]*\).*/\1/p"); do
       if dev="$(resolve_table_uplink "$tbl")"; then echo "$dev"; return 0; fi
     done
@@ -933,8 +1245,8 @@ pin_uplink() {
 
 wait_tun_rules() {
   wt=0
-  while [ $wt -lt 10 ]; do
-    ip rule show 2>/dev/null | grep -q '^9010:' && return 0
+  while [ $wt -lt 30 ]; do
+    ip rule show 2>/dev/null | grep -qE 'from all nop|^9010:' && return 0
     sleep 0.1
     wt=$((wt+1))
   done
@@ -1156,6 +1468,7 @@ print_info() {
   echo "active_profile_name=${ap_name:-默认配置}"
   echo "active_profile_type=${ap_type:-local}"
   echo "profile_count=$pcount"
+  echo "override_count=$(overrides_active_count)"
 }
 
 # ---------- multi-profile & subscription management ----------
@@ -1587,6 +1900,12 @@ print_diag() {
   echo "开机自启: $([ -f "$DIR/auto_start" ] && echo '开启' || echo '关闭')"
   echo "日志大小: ${logkb} KB"
   echo "最近校验异常: $(head -n 1 "$VAL_LOG" 2>/dev/null | sed 's/^$/正常/')"
+  echo "ip 命令: $([ -x /system/bin/ip ] && echo '/system/bin/ip (Android)' || command -v ip 2>/dev/null || echo '未找到')"
+  if command -v settings >/dev/null 2>&1; then
+    echo "系统私人 DNS: $(settings get global private_dns_mode 2>/dev/null || echo '-') ($(settings get global private_dns_specifier 2>/dev/null || echo '-'))"
+  fi
+  echo "策略规则摘要:"
+  ip rule show 2>/dev/null | grep -E '^(0|89[0-9]{2}|90[0-9]{2}|19000|22000|31000|32000):' | head -n 20
 }
 
 case "$1" in
@@ -1616,6 +1935,8 @@ case "$1" in
     fi
     ;;
   info) print_info ;;
+  overrides_get) overrides_get ;;
+  overrides_apply) overrides_apply ;;
   profiles_list) profiles_list ;;
   profile_save_meta) profile_save_meta "$2" "$3" "$4" "$5" "$6" "$7" "$8" ;;
   profile_update) profile_update "$2" ;;

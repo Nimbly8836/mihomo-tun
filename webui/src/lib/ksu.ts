@@ -1,11 +1,18 @@
 import {
+  DEFAULT_OVERRIDES,
   parseSubscriptionUserInfo,
   type AppEntry,
   type FetchMode,
+  type OverrideBool,
+  type OverrideFindProcess,
+  type OverrideLogLevel,
+  type OverrideTunMtu,
+  type OverrideTunStack,
   type PerAppMode,
   type ProfileItem,
   type ProfileType,
   type ProxyMode,
+  type RuntimeOverrides,
   type SystemInfo,
   type TetherMode,
   type UiPreset,
@@ -311,6 +318,7 @@ const mockStore = {
   valErr: "",
   hasBak: true,
   activeProfileId: "sub_self",
+  overrides: { ...DEFAULT_OVERRIDES } as RuntimeOverrides,
   selectedPkgs: new Set<string>(["com.tencent.mm", "com.eg.android.AlipayGphone"]),
   profiles: [
     {
@@ -428,6 +436,7 @@ function mockInfo(): SystemInfo {
     activeProfileName: active?.name || "默认配置",
     activeProfileType: active?.type || "local",
     profileCount: mockStore.profiles.length,
+    overrideCount: Object.values(mockStore.overrides).filter((v) => v !== "config").length,
   }
 }
 
@@ -469,6 +478,7 @@ export const api = {
       activeProfileName: kv.active_profile_name || "默认配置",
       activeProfileType: (kv.active_profile_type as ProfileType) || "local",
       profileCount: parseInt(kv.profile_count || "1", 10) || 1,
+      overrideCount: parseInt(kv.override_count || "0", 10) || 0,
     }
   },
 
@@ -793,6 +803,56 @@ export const api = {
     await sh(
       `[ -s ${DIR}/data/config.yaml.bak ] && cp -f ${DIR}/data/config.yaml.bak ${DIR}/data/config.yaml && sh ${DIR}/ctl.sh reload >/dev/null 2>&1`
     )
+  },
+
+  // ---------- Runtime Overrides ----------
+
+  async getOverrides(): Promise<RuntimeOverrides> {
+    if (isPreviewMode()) {
+      await delay(100)
+      return { ...mockStore.overrides }
+    }
+    const raw = await sh(`sh ${DIR}/ctl.sh overrides_get`)
+    const kv: Record<string, string> = {}
+    for (const line of raw.split("\n")) {
+      const idx = line.indexOf("=")
+      if (idx > 0) kv[line.slice(0, idx)] = line.slice(idx + 1).trim()
+    }
+    return {
+      ipv6: (kv.ipv6 as OverrideBool) || "config",
+      tunStack: (kv.tun_stack as OverrideTunStack) || "config",
+      strictRoute: (kv.strict_route as OverrideBool) || "config",
+      tunMtu: (kv.tun_mtu as OverrideTunMtu) || "config",
+      allowLan: (kv.allow_lan as OverrideBool) || "config",
+      tcpConcurrent: (kv.tcp_concurrent as OverrideBool) || "config",
+      unifiedDelay: (kv.unified_delay as OverrideBool) || "config",
+      findProcessMode:
+        (kv.find_process_mode as OverrideFindProcess) || "config",
+      logLevel: (kv.log_level as OverrideLogLevel) || "config",
+    }
+  },
+
+  async saveOverrides(ov: RuntimeOverrides): Promise<string> {
+    if (isPreviewMode()) {
+      await delay(280)
+      mockStore.overrides = { ...ov }
+      mockStore.logs.push('level=info msg="[overrides] applied and hot-reloaded"')
+      return "reloaded"
+    }
+    const content = [
+      `ipv6=${ov.ipv6}`,
+      `tun_stack=${ov.tunStack}`,
+      `strict_route=${ov.strictRoute}`,
+      `tun_mtu=${ov.tunMtu}`,
+      `allow_lan=${ov.allowLan}`,
+      `tcp_concurrent=${ov.tcpConcurrent}`,
+      `unified_delay=${ov.unifiedDelay}`,
+      `find_process_mode=${ov.findProcessMode}`,
+      `log_level=${ov.logLevel}`,
+      "",
+    ].join("\n")
+    await writeFileChunked(`${DIR}/overrides.conf.new`, content)
+    return await sh(`sh ${DIR}/ctl.sh overrides_apply 2>&1`)
   },
 
   // ---------- Per-App ----------

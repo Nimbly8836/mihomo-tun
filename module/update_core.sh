@@ -1,7 +1,7 @@
 #!/system/bin/sh
 # Online mihomo core updater with automatic rollback.
 for _d in /data/adb/ksu/bin /data/adb/ap/bin /data/adb/magisk; do
-  [ -d "$_d" ] && PATH="$_d:$PATH"
+  [ -d "$_d" ] && PATH="$PATH:$_d"
 done
 export PATH
 

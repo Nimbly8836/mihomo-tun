@@ -6,9 +6,12 @@ sleep 15
 [ -f "$DIR/auto_start" ] || exit 0
 [ -x "$DIR/ctl.sh" ] || [ -f "$DIR/ctl.sh" ] || exit 0
 
+IP_BIN=ip
+[ -x /system/bin/ip ] && IP_BIN=/system/bin/ip
+
 n=0
 while [ $n -lt 30 ]; do
-  if ip rule show 2>/dev/null | grep -Eq '^(31000|22000):.*lookup'; then
+  if "$IP_BIN" rule show 2>/dev/null | grep -Eq '^(31000|22000|19000):.*lookup'; then
     break
   fi
   sleep 2
