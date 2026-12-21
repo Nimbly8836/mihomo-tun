@@ -204,7 +204,7 @@ export function resolveDashboardUrl(
     case "config":
     default:
       // Directly use the UI configured inside config.yaml (external-ui / external-ui-name),
-      // falling back to bundled offline Zashboard or online Zashboard only when unset.
+      // falling back to bundled offline FlDash or online Zashboard only when unset.
       return info.extUi || info.bundledUi ? localUrl : zashOnline
   }
 }
@@ -221,7 +221,8 @@ allow-lan: true
 mode: rule
 log-level: info
 external-controller: 127.0.0.1:9090
-external-ui: ui/zashboard
+external-ui: ui/fldash
+external-ui-url: https://github.com/Nimbly8836/FlDash/releases/latest/download/dist.zip
 routing-mark: 16777216
 
 dns:

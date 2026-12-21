@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Fetches mihomo (android-arm64-v8), geoip.metadb, geosite.dat, and offline Zashboard dist.
+# Fetches mihomo (android-arm64-v8), geoip.metadb, geosite.dat, and offline FlDash dist.
 # Usage: bash scripts/fetch-deps.sh [mihomo-tag]
 set -euo pipefail
 
@@ -27,7 +27,7 @@ fi
 echo "==> mihomo ${VERSION}"
 curl -fL --retry 3 -o "$TMP/mihomo.gz" \
   "$(gh_url "https://github.com/MetaCubeX/mihomo/releases/download/${VERSION}/mihomo-android-arm64-v8-${VERSION}.gz")"
-mkdir -p "$ROOT/module/bin" "$ROOT/module/geo" "$ROOT/module/ui/zashboard"
+mkdir -p "$ROOT/module/bin" "$ROOT/module/geo" "$ROOT/module/ui/fldash"
 gunzip -c "$TMP/mihomo.gz" > "$ROOT/module/bin/mihomo"
 chmod 755 "$ROOT/module/bin/mihomo"
 printf '%s\n' "${VERSION#v}" > "$ROOT/module/core.version"
@@ -38,21 +38,21 @@ for f in geoip.metadb geosite.dat; do
     "$(gh_url "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/$f")"
 done
 
-echo "==> offline zashboard"
-curl -fL --retry 3 -o "$TMP/zashboard.zip" \
-  "$(gh_url "https://github.com/Zephyruso/zashboard/releases/latest/download/dist.zip")"
-mkdir -p "$TMP/zash_extract"
-unzip -qo "$TMP/zashboard.zip" -d "$TMP/zash_extract"
-rm -rf "$ROOT/module/ui/zashboard"
-mkdir -p "$ROOT/module/ui/zashboard"
-if [ -f "$TMP/zash_extract/dist/index.html" ]; then
-  cp -a "$TMP/zash_extract/dist/." "$ROOT/module/ui/zashboard/"
-elif [ -f "$TMP/zash_extract/index.html" ]; then
-  cp -a "$TMP/zash_extract/." "$ROOT/module/ui/zashboard/"
+echo "==> offline FlDash"
+curl -fL --retry 3 -o "$TMP/fldash.zip" \
+  "$(gh_url "https://github.com/Nimbly8836/FlDash/releases/latest/download/dist.zip")"
+mkdir -p "$TMP/fldash_extract"
+unzip -qo "$TMP/fldash.zip" -d "$TMP/fldash_extract"
+rm -rf "$ROOT/module/ui/fldash" "$ROOT/module/ui/zashboard"
+mkdir -p "$ROOT/module/ui/fldash"
+if [ -f "$TMP/fldash_extract/dist/index.html" ]; then
+  cp -a "$TMP/fldash_extract/dist/." "$ROOT/module/ui/fldash/"
+elif [ -f "$TMP/fldash_extract/index.html" ]; then
+  cp -a "$TMP/fldash_extract/." "$ROOT/module/ui/fldash/"
 else
-  echo "error: zashboard dist.zip layout not recognized" >&2
-  ls -la "$TMP/zash_extract" >&2
+  echo "error: FlDash dist.zip layout not recognized" >&2
+  ls -la "$TMP/fldash_extract" >&2
   exit 1
 fi
 
-echo "done: mihomo ${VERSION} ($(du -h "$ROOT/module/bin/mihomo" | cut -f1)), geo + zashboard ready"
+echo "done: mihomo ${VERSION} ($(du -h "$ROOT/module/bin/mihomo" | cut -f1)), geo + FlDash ready"

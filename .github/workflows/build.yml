@@ -31,7 +31,7 @@ jobs:
       - name: Run tests
         run: bash scripts/test.sh
 
-      - name: Fetch mihomo + geo + offline Zashboard
+      - name: Fetch mihomo + geo + offline FlDash
         run: bash scripts/fetch-deps.sh
 
       - name: Verify module layout
@@ -46,7 +46,7 @@ jobs:
           test -x module/bin/mihomo
           test -f module/geo/geoip.metadb
           test -f module/geo/geosite.dat
-          test -f module/ui/zashboard/index.html
+          test -f module/ui/fldash/index.html
           ls -la module/
 
       - name: Package flashable zip

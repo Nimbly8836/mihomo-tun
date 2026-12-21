@@ -114,7 +114,7 @@ export function OverviewTab({
         label: info.extUi
           ? `跟随配置文件（${info.extUiName || info.extUi}）`
           : info.bundledUi
-            ? "跟随配置文件（未指定 · 兜底内置 Zashboard）"
+            ? "跟随配置文件（未指定 · 兜底内置 FlDash）"
             : "跟随配置文件（未指定 · 在线 Zashboard）",
       },
       { value: "zashboard", label: "在线 Zashboard" },

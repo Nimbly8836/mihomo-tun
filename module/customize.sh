@@ -5,7 +5,7 @@ MOD_VER=$(sed -n 's/^version=//p' "$MODPATH/module.prop" 2>/dev/null | head -n 1
 
 ui_print "****************************************"
 ui_print "  Mihomo TUN $MOD_VER"
-ui_print "  自写配置直通 · 离线 Zashboard · Root TUN"
+ui_print "  自写配置直通 · 离线 FlDash · Root TUN"
 ui_print "****************************************"
 
 DIR=/data/adb/mihomo_tun
@@ -47,11 +47,11 @@ if [ -d "$MODPATH/geo" ]; then
   cp -f "$MODPATH/geo/geosite.dat" "$DIR/data/geosite.dat" 2>/dev/null
 fi
 
-if [ -d "$MODPATH/ui/zashboard" ]; then
-  ui_print "- 安装离线 Zashboard 面板（仅作默认兜底，不覆盖你的 external-ui）"
-  rm -rf "$DIR/data/ui/zashboard"
-  mkdir -p "$DIR/data/ui/zashboard"
-  cp -af "$MODPATH/ui/zashboard/." "$DIR/data/ui/zashboard/"
+if [ -d "$MODPATH/ui/fldash" ]; then
+  ui_print "- 安装离线 FlDash 面板（仅作默认兜底，不覆盖你的 external-ui）"
+  rm -rf "$DIR/data/ui/fldash"
+  mkdir -p "$DIR/data/ui/fldash"
+  cp -af "$MODPATH/ui/fldash/." "$DIR/data/ui/fldash/"
 fi
 
 ui_print "- 安装控制脚本"

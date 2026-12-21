@@ -194,8 +194,10 @@ build_runtime_cfg() {
 
   HAS_UI=0
   grep -q '^external-ui:' "$CLEAN" 2>/dev/null && HAS_UI=1
+  HAS_UI_URL=0
+  grep -q '^external-ui-url:' "$CLEAN" 2>/dev/null && HAS_UI_URL=1
   BUNDLED_UI=0
-  [ -f "$DATA/ui/zashboard/index.html" ] && BUNDLED_UI=1
+  [ -f "$DATA/ui/fldash/index.html" ] && BUNDLED_UI=1
 
   HAS_TUN=0
   grep -qE '^tun:[[:space:]]*(#.*)?$|^tun:[[:space:]]*\{[[:space:]]*\}' "$CLEAN" 2>/dev/null && HAS_TUN=1
@@ -220,7 +222,10 @@ build_runtime_cfg() {
       echo "routing-mark: 16777216"
     fi
     if [ "$HAS_UI" -eq 0 ] && [ "$BUNDLED_UI" -eq 1 ]; then
-      echo "external-ui: ui/zashboard"
+      echo "external-ui: ui/fldash"
+      if [ "$HAS_UI_URL" -eq 0 ]; then
+        echo "external-ui-url: https://github.com/Nimbly8836/FlDash/releases/latest/download/dist.zip"
+      fi
     fi
 
     if [ "$HAS_TUN" -eq 1 ]; then
@@ -1128,7 +1133,7 @@ print_info() {
   echo "ext_ui=$(cfg_external_ui "$CFG")"
   echo "ext_ui_name=$(cfg_external_ui_name "$CFG")"
   echo "ext_ui_url=$(cfg_external_ui_url "$CFG")"
-  echo "bundled_ui=$([ -f "$DATA/ui/zashboard/index.html" ] && echo 1 || echo 0)"
+  echo "bundled_ui=$([ -f "$DATA/ui/fldash/index.html" ] && echo 1 || echo 0)"
   echo "tun_dev=$TUN"
   echo "tun_stack=$stack"
   echo "routing=$routing"

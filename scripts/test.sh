@@ -26,8 +26,8 @@ TMPDIR="$(mktemp -d)"
 trap 'rm -rf "$TMPDIR"' EXIT
 
 SANDBOX="$TMPDIR/box"
-mkdir -p "$SANDBOX/data/ui/zashboard" "$SANDBOX/run" "$SANDBOX/logs"
-echo "<html></html>" > "$SANDBOX/data/ui/zashboard/index.html"
+mkdir -p "$SANDBOX/data/ui/fldash" "$SANDBOX/run" "$SANDBOX/logs"
+echo "<html></html>" > "$SANDBOX/data/ui/fldash/index.html"
 
 cat > "$SANDBOX/data/config.yaml" <<'YAML'
 mixed-port: 7897
@@ -58,7 +58,7 @@ ORIG_SHA="$(sha256sum "$SANDBOX/data/config.yaml" | cut -d' ' -f1)"
 # Extract functions up to the final case statement
 sed '/^case "\$1" in$/,$d' "$SANDBOX/ctl.sh" > "$SANDBOX/lib.sh"
 
-# Test 1: User config with custom tun + bundled zashboard fallback (since user omitted external-ui)
+# Test 1: User config with custom tun + bundled FlDash fallback (since user omitted external-ui)
 sh -eu -c '
   . "'"$SANDBOX"'/lib.sh"
   build_runtime_cfg "'"$SANDBOX"'/run/runtime.yaml"
@@ -67,7 +67,7 @@ sh -eu -c '
   [ "$(cfg_secret)" = "my#secret" ]
   [ "$(cfg_tun_device)" = "MetaTun" ]
   [ "$(cfg_routing_mark)" = "33554432" ]
-  [ "$(cfg_external_ui)" = "ui/zashboard" ]
+  [ "$(cfg_external_ui)" = "ui/fldash" ]
 '
 OUT="$SANDBOX/run/runtime.yaml"
 grep -q '^mixed-port: 7897$' "$OUT"
@@ -78,7 +78,8 @@ grep -q '^  auto-route: true$' "$OUT"
 grep -q '^  auto-detect-interface: false$' "$OUT"
 grep -q '^  strict-route: true$' "$OUT"
 grep -q '^  enhanced-mode: redir-host$' "$OUT"
-grep -q '^external-ui: ui/zashboard$' "$OUT"
+grep -q '^external-ui: ui/fldash$' "$OUT"
+grep -q '^external-ui-url: https://github.com/Nimbly8836/FlDash/releases/latest/download/dist.zip$' "$OUT"
 ! grep -q 'IP-CIDR6,::/0,REJECT' "$OUT"
 ! grep -q 'GEOSITE,cn,DIRECT' "$OUT"
 
@@ -112,7 +113,7 @@ sh -eu -c '
 grep -q '^external-controller: 127.0.0.1:9090$' "$OUT"
 grep -q '^routing-mark: 16777216$' "$OUT"
 grep -q '^external-ui: my-custom-ui$' "$OUT"
-! grep -q '^external-ui: ui/zashboard$' "$OUT"
+! grep -q '^external-ui: ui/fldash$' "$OUT"
 grep -q '^  include-uid:$' "$OUT"
 grep -q '^    - 1052$' "$OUT"
 grep -q '^    - 10256$' "$OUT"
