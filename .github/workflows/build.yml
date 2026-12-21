@@ -29,11 +29,15 @@ jobs:
           test -f module/action.sh
           test -f module/ctl.sh
           test -f module/webroot/index.html
+          test -f module/webroot/theme-toggle.js
           test -x module/bin/mihomo
           test -f module/geo/geoip.metadb
           test -f module/geo/geosite.dat
           test -f module/ui/zashboard/index.html
           ls -la module/
+
+      - name: Package flashable zip
+        run: (cd module && zip -qr ../mihomo-tun.zip .)
 
       # Upload module/ directory directly so the downloaded artifact zip (mihomo-tun.zip)
       # has module.prop and META-INF at its root and can be flashed directly without double-unzip.
@@ -42,13 +46,38 @@ jobs:
           name: mihomo-tun
           path: module/
 
-      - name: Publish GitHub Release on tag
+      - name: Publish public GitHub Release on tag
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
           TAG="${GITHUB_REF_NAME}"
-          (cd module && zip -qr "../mihomo-tun-${TAG}.zip" .)
-          gh release create "$TAG" "mihomo-tun-${TAG}.zip" \
-            --title "Mihomo TUN ${TAG}" \
-            --generate-notes
+          cp mihomo-tun.zip "mihomo-tun-${TAG}.zip"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "mihomo-tun-${TAG}.zip" mihomo-tun.zip --clobber
+          else
+            gh release create "$TAG" "mihomo-tun-${TAG}.zip" mihomo-tun.zip \
+              --title "Mihomo TUN ${TAG}" \
+              --generate-notes
+          fi
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Update public Nightly Release (no GitHub login required)
+        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+        run: |
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+          NOTES="自动构建自 \`main\` (\`${SHORT_SHA}\`)，**无需登录 GitHub** 即可直接下载刷入。"
+          if gh release view nightly >/dev/null 2>&1; then
+            gh release upload nightly mihomo-tun.zip --clobber
+            gh release edit nightly \
+              --target "$GITHUB_SHA" \
+              --title "Mihomo TUN (Nightly)" \
+              --notes "$NOTES"
+          else
+            gh release create nightly mihomo-tun.zip \
+              --prerelease \
+              --target "$GITHUB_SHA" \
+              --title "Mihomo TUN (Nightly)" \
+              --notes "$NOTES"
+          fi
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

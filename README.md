@@ -21,7 +21,12 @@
 
 ## 快速上手
 
-1. 从 GitHub Actions Artifacts（或 Releases）下载 `mihomo-tun.zip`，直接刷入 KernelSU / SukiSU / APatch / Magisk，**重启手机**。
+1. **无需登录 GitHub 直接下载** `mihomo-tun.zip`：
+   - 正式版直链：[mihomo-tun.zip (Latest Release)](https://github.com/Nimbly8836/mihomo-tun/releases/latest/download/mihomo-tun.zip)
+   - 最新 `main` 自动构建：[mihomo-tun.zip (Nightly)](https://github.com/Nimbly8836/mihomo-tun/releases/download/nightly/mihomo-tun.zip)
+   - 所有版本列表：[Releases 页面](https://github.com/Nimbly8836/mihomo-tun/releases)
+   
+   下载后直接刷入 KernelSU / SukiSU / APatch / Magisk，**重启手机**。
 2. 将你写好的配置文件放到 `/data/adb/mihomo_tun/config.yaml`（或在管理器点「打开」进入 WebUI →「配置」页粘贴保存）。
 3. 点击模块卡片「运行 / Action」或 WebUI 首页大开关启动内核。
 4. 点击 WebUI「浏览器打开面板」或「页内直开面板」，即可畅用你喜欢的 Zashboard / MetaCubeXD / Yacd！

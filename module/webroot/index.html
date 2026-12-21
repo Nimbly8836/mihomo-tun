@@ -4,8 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Mihomo TUN</title>
+<script src="./theme-toggle.js"></script>
+<script>if(window.ThemeToggle)window.ThemeToggle.initEarly({storageKey:"mt-theme",defaultPreference:"system",fallbackTheme:"dark",injectStyles:false});</script>
 <style>
   :root{
+    color-scheme:dark;
     --bg:#111412; --card:#1b201d; --card2:#252b27; --line:rgba(255,255,255,.08);
     --text:#e4e7e4; --dim:#b8c3bd; --faint:#838f89;
     --accent:#7fd9c4; --onAccent:#052921; --pill:#10473b; --onPill:#a6f5e1;
@@ -13,12 +16,19 @@
     --nav:rgba(27,32,29,.94); --shadow:0 10px 26px rgba(0,0,0,.35);
   }
   html[data-theme="light"]{
+    color-scheme:light;
     --bg:#f5f8f6; --card:#ebf1ed; --card2:#dfe7e2; --line:rgba(20,28,24,.09);
     --text:#161c19; --dim:#3d4843; --faint:#6c7872;
     --accent:#136a58; --onAccent:#ffffff; --pill:#b2f0de; --onPill:#002119;
     --ok:#146c2e; --warn:#8c5a00; --red:#b3261e;
     --nav:rgba(235,241,237,.95); --shadow:0 10px 22px rgba(16,24,20,.10);
   }
+  ::view-transition-old(root),
+  ::view-transition-new(root){animation:none;mix-blend-mode:normal}
+  ::view-transition-old(root){z-index:1}
+  ::view-transition-new(root){z-index:9999}
+  html[data-theme-transition="shrink"]::view-transition-old(root){z-index:9999}
+  html[data-theme-transition="shrink"]::view-transition-new(root){z-index:1}
   *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
   html,body{margin:0;background:var(--bg);color:var(--text);
     font-family:-apple-system,"Noto Sans SC","PingFang SC",system-ui,sans-serif;font-variant-numeric:tabular-nums}
@@ -33,6 +43,18 @@
   .dot{width:7px;height:7px;border-radius:999px;background:currentColor}
   .iconbtn{width:36px;height:36px;border-radius:999px;display:grid;place-items:center;
     background:var(--card);border:none;color:var(--dim);font-size:15px;cursor:pointer}
+  .theme-btn{position:relative;overflow:hidden;transition:transform .16s cubic-bezier(.4,0,.2,1)}
+  .theme-btn:active{transform:scale(.9)}
+  .theme-icon{position:absolute;width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.9;
+    stroke-linecap:round;stroke-linejoin:round;
+    transition:transform .3s cubic-bezier(.4,0,.2,1),opacity .3s cubic-bezier(.4,0,.2,1)}
+  .theme-icon-moon{opacity:1;transform:rotate(0deg) scale(1)}
+  .theme-icon-sun{opacity:0;transform:rotate(-90deg) scale(.55)}
+  html[data-theme="light"] .theme-icon-moon{opacity:0;transform:rotate(90deg) scale(.55)}
+  html[data-theme="light"] .theme-icon-sun{opacity:1;transform:rotate(0deg) scale(1)}
+  @media (prefers-reduced-motion:reduce){
+    .theme-btn,.theme-icon{transition:none}
+  }
   .card{margin-top:10px;padding:14px 15px;border-radius:22px;background:var(--card)}
   .ttl{font-size:11.5px;font-weight:600;color:var(--faint)}
   .big{font-size:15px;font-weight:700;margin-top:3px}
@@ -104,7 +126,15 @@
     </div>
     <span class="pill" id="pill" style="color:var(--faint)"><i class="dot"></i><span id="pillText">加载中</span></span>
     <button class="iconbtn" title="刷新状态" onclick="loadInfo(true)">↻</button>
-    <button class="iconbtn" id="themeBtn" title="切换主题" onclick="toggleTheme()">☾</button>
+    <button class="iconbtn theme-btn" id="themeBtn" type="button" title="切换主题" aria-label="切换主题">
+      <svg class="theme-icon theme-icon-sun" viewBox="0 0 24 24" aria-hidden="true">
+        <circle cx="12" cy="12" r="4"/>
+        <path d="M12 2v2.2M12 19.8V22M4.93 4.93l1.56 1.56M17.51 17.51l1.56 1.56M2 12h2.2M19.8 12H22M4.93 19.07l1.56-1.56M17.51 6.49l1.56-1.56"/>
+      </svg>
+      <svg class="theme-icon theme-icon-moon" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+      </svg>
+    </button>
   </div>
   <div id="view"></div>
 </div>
@@ -218,13 +248,29 @@ async function writeFile(path,text){
   await sh("base64 -d '"+path+".tmp' > '"+path+"' && rm -f '"+path+".tmp'");
 }
 
-function applyTheme(t){
-  document.documentElement.dataset.theme=t;
-  lsSet("mt-theme",t);
-  const b=document.getElementById("themeBtn");
-  if(b)b.textContent=t==="light"?"☀":"☾";
+const themeCtrl=window.ThemeToggle?window.ThemeToggle.create({
+  storageKey:"mt-theme",
+  defaultPreference:"system",
+  fallbackTheme:"dark",
+  duration:450,
+  easing:"cubic-bezier(0.4, 0, 0.2, 1)",
+  mode:"bidirectional",
+  injectStyles:false
+}):null;
+function toggleTheme(eventOrPoint){
+  if(themeCtrl)return themeCtrl.toggleTheme(eventOrPoint);
+  const next=document.documentElement.dataset.theme==="light"?"dark":"light";
+  document.documentElement.dataset.theme=next;
+  lsSet("mt-theme",next);
+  return Promise.resolve(next);
 }
-function toggleTheme(){applyTheme(document.documentElement.dataset.theme==="light"?"dark":"light");}
+function setTheme(pref,eventOrPoint){
+  if(themeCtrl)return themeCtrl.setTheme(pref,eventOrPoint);
+  const next=pref==="light"?"light":"dark";
+  document.documentElement.dataset.theme=next;
+  lsSet("mt-theme",next);
+  return Promise.resolve(next);
+}
 
 function resolveDashboardUrl(){
   const port=state.port||9090;
@@ -737,7 +783,11 @@ async function copyText(txt,okMsg){
 }
 
 window.addEventListener("error",e=>{try{toast("页面异常："+(e&&e.message||"unknown"));}catch(_){}});
-applyTheme(lsGet("mt-theme")||"dark");
+if(themeCtrl){
+  themeCtrl.bindButton(document.getElementById("themeBtn")).init();
+}else{
+  document.documentElement.dataset.theme=lsGet("mt-theme")||"dark";
+}
 renderHeader();
 render();
 loadInfo(false);
