@@ -1,0 +1,453 @@
+import * as React from "react"
+import { cn } from "cn"
+import {
+  Grid2x2Icon,
+  HomeIcon,
+  LayersIcon,
+  RefreshCwIcon,
+  TerminalIcon,
+} from "lucide-react"
+
+import { AppsTab } from "@/components/apps-tab"
+import { DashboardSheet } from "@/components/dashboard-sheet"
+import { OpsTab } from "@/components/ops-tab"
+import { OverviewTab } from "@/components/overview-tab"
+import { ProfilesTab } from "@/components/profiles-tab"
+import { ThemeToggleButton } from "@/components/theme-toggle"
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { Skeleton } from "@/components/ui/skeleton"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { Toaster, toast } from "@/components/ui/toast"
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "@/components/ui/tooltip"
+import {
+  api,
+  isPreviewMode,
+  lsGet,
+  lsSet,
+  resolveDashboardUrl,
+} from "@/lib/ksu"
+import {
+  type ProxyMode,
+  type SystemInfo,
+  type TetherMode,
+  type UiPreset,
+} from "@/lib/types"
+
+const DEFAULT_INFO: SystemInfo = {
+  running: false,
+  paused: false,
+  mode: "rule",
+  version: "",
+  port: 9090,
+  secret: "",
+  extUi: "",
+  extUiName: "",
+  extUiUrl: "",
+  bundledUi: false,
+  tunDev: "mihomo0",
+  tunStack: "mixed",
+  routing: "未运行",
+  tether: "proxy",
+  perappMode: "off",
+  perappCount: 0,
+  autoStart: true,
+  valErr: "",
+  hasBak: false,
+  activeProfileId: "default",
+  activeProfileName: "默认配置",
+  activeProfileType: "local",
+  profileCount: 1,
+}
+
+export function App() {
+  const [tab, setTab] = React.useState("home")
+  const [info, setInfo] = React.useState<SystemInfo>(DEFAULT_INFO)
+  const [initialLoading, setInitialLoading] = React.useState(true)
+  const [refreshing, setRefreshing] = React.useState(false)
+  const [busyAction, setBusyAction] = React.useState<string | null>(null)
+  const [uiPreset, setUiPreset] = React.useState<UiPreset>(() => {
+    const saved = lsGet("mt-ui-preset")
+    if (
+      saved === "config" ||
+      saved === "zashboard" ||
+      saved === "metacubexd" ||
+      saved === "yacd" ||
+      saved === "custom"
+    ) {
+      return saved
+    }
+    return "config"
+  })
+  const [uiCustomUrl, setUiCustomUrl] = React.useState(
+    () => lsGet("mt-ui-custom") || ""
+  )
+  const [embedOpen, setEmbedOpen] = React.useState(false)
+
+  const preview = isPreviewMode()
+
+  const refreshInfo = React.useCallback(async (showToast = false) => {
+    setRefreshing(true)
+    try {
+      const next = await api.getInfo()
+      setInfo(next)
+      if (showToast) toast.add({ title: "状态已刷新", type: "success" })
+    } catch {
+      if (showToast) toast.add({ title: "读取状态失败", type: "error" })
+    } finally {
+      setRefreshing(false)
+      setInitialLoading(false)
+    }
+  }, [])
+
+  React.useEffect(() => {
+    refreshInfo(false)
+  }, [refreshInfo])
+
+  const handleTogglePower = async () => {
+    setBusyAction("power")
+    try {
+      if (!info.running) {
+        const out = await api.start()
+        if (out.includes("started")) {
+          toast.add({ title: "内核已启动", type: "success" })
+        } else {
+          toast.add({
+            title: "启动失败",
+            description: out.slice(0, 120),
+            type: "error",
+          })
+        }
+      } else {
+        await api.stop()
+        toast.add({ title: "内核已停止", type: "info" })
+      }
+    } catch {
+      toast.add({ title: "操作失败", type: "error" })
+    } finally {
+      setBusyAction(null)
+      await refreshInfo(false)
+    }
+  }
+
+  const handleTogglePause = async () => {
+    setBusyAction("pause")
+    try {
+      if (info.paused) {
+        await api.resume()
+        toast.add({ title: "代理已恢复", type: "success" })
+      } else {
+        await api.pause()
+        toast.add({ title: "已暂停为直连", type: "info" })
+      }
+    } catch {
+      toast.add({ title: "操作失败", type: "error" })
+    } finally {
+      setBusyAction(null)
+      await refreshInfo(false)
+    }
+  }
+
+  const handleReload = async () => {
+    setBusyAction("reload")
+    try {
+      const out = await api.reload()
+      if (/reloaded|validated|started/.test(out)) {
+        toast.add({ title: "配置已热重载", type: "success" })
+      } else {
+        toast.add({
+          title: "重载失败",
+          description: out.slice(0, 120),
+          type: "error",
+        })
+      }
+    } catch {
+      toast.add({ title: "重载失败", type: "error" })
+    } finally {
+      setBusyAction(null)
+      await refreshInfo(false)
+    }
+  }
+
+  const handleRestart = async () => {
+    setBusyAction("restart")
+    try {
+      const out = await api.restart()
+      if (out.includes("started")) {
+        toast.add({ title: "内核已重启", type: "success" })
+      } else {
+        toast.add({
+          title: "重启失败",
+          description: out.slice(0, 120),
+          type: "error",
+        })
+      }
+    } catch {
+      toast.add({ title: "重启失败", type: "error" })
+    } finally {
+      setBusyAction(null)
+      await refreshInfo(false)
+    }
+  }
+
+  const handleSetMode = async (mode: ProxyMode) => {
+    setInfo((prev) => ({ ...prev, mode, paused: false }))
+    try {
+      await api.setMode(mode)
+      const label = { rule: "规则", global: "全局", direct: "直连" }[mode]
+      toast.add({ title: `已切换为${label}模式`, type: "success" })
+    } catch {
+      toast.add({ title: "切换模式失败", type: "error" })
+    } finally {
+      await refreshInfo(false)
+    }
+  }
+
+  const handleSetTether = async (mode: TetherMode) => {
+    setInfo((prev) => ({ ...prev, tether: mode }))
+    try {
+      await api.setTether(mode)
+      const label = { proxy: "共享代理", bypass: "绕过直连", off: "关闭" }[
+        mode
+      ]
+      toast.add({ title: `热点共享：${label}`, type: "success" })
+    } catch {
+      toast.add({ title: "切换热点共享失败", type: "error" })
+    } finally {
+      await refreshInfo(false)
+    }
+  }
+
+  const handleToggleAutoStart = async (enabled: boolean) => {
+    setInfo((prev) => ({ ...prev, autoStart: enabled }))
+    try {
+      await api.setAutoStart(enabled)
+      toast.add({
+        title: enabled ? "已开启开机自启" : "已关闭开机自启",
+        type: "success",
+      })
+    } catch {
+      toast.add({ title: "设置开机自启失败", type: "error" })
+    }
+  }
+
+  const handleClearValErr = async () => {
+    await api.clearValErr()
+    setInfo((prev) => ({ ...prev, valErr: "" }))
+  }
+
+  const handleChangeUiPreset = (preset: UiPreset) => {
+    setUiPreset(preset)
+    lsSet("mt-ui-preset", preset)
+  }
+
+  const handleChangeUiCustomUrl = (url: string) => {
+    setUiCustomUrl(url)
+    lsSet("mt-ui-custom", url)
+  }
+
+  const dashboardUrl = resolveDashboardUrl(info, uiPreset, uiCustomUrl)
+
+  const handleOpenExternal = async () => {
+    if (!info.running) {
+      toast.add({ title: "请先启动内核后再打开面板", type: "warning" })
+      return
+    }
+    await api.openExternalUrl(dashboardUrl)
+    toast.add({ title: "正在浏览器打开外部面板", type: "info" })
+  }
+
+  const handleOpenEmbed = () => {
+    if (!info.running) {
+      toast.add({ title: "请先启动内核后再打开面板", type: "warning" })
+      return
+    }
+    setEmbedOpen(true)
+  }
+
+  const statusBadgeText = !info.running
+    ? "未运行"
+    : info.paused
+      ? "已暂停"
+      : "运行中"
+
+  return (
+    <TooltipProvider>
+      <Toaster>
+        <div className="flex min-h-dvh w-full flex-col bg-background text-foreground">
+          {/* Sticky Top Header */}
+          <header className="sticky top-0 z-20 w-full border-b bg-background/85 backdrop-blur-md">
+            <div className="mx-auto flex h-14 w-full max-w-6xl items-center justify-between gap-3 px-4 md:px-6">
+              <div className="flex min-w-0 flex-col">
+                <div className="flex items-center gap-2">
+                  <h1 className="truncate text-base font-semibold tracking-tight">
+                    Mihomo TUN
+                  </h1>
+                  {preview && (
+                    <Badge variant="outline" className="text-[10px]">
+                      预览模式
+                    </Badge>
+                  )}
+                </div>
+                <p className="truncate text-xs text-muted-foreground">
+                  {info.version ? `v${info.version} · ` : ""}127.0.0.1:
+                  {info.port} · {info.tunDev}
+                </p>
+              </div>
+
+              <div className="flex shrink-0 items-center gap-1.5">
+                <Badge variant="secondary" className="gap-1.5">
+                  <span
+                    className={cn(
+                      "size-2 rounded-full",
+                      info.running && !info.paused
+                        ? "bg-status-ok"
+                        : info.paused
+                          ? "bg-status-warn"
+                          : "bg-muted-foreground/45"
+                    )}
+                  />
+                  {statusBadgeText}
+                </Badge>
+
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <Button
+                        variant="outline"
+                        size="icon"
+                        aria-label="刷新状态"
+                        onClick={() => refreshInfo(true)}
+                      />
+                    }
+                  >
+                    <RefreshCwIcon
+                      className={cn(refreshing && "animate-spin")}
+                    />
+                  </TooltipTrigger>
+                  <TooltipContent>刷新状态</TooltipContent>
+                </Tooltip>
+
+                <ThemeToggleButton />
+              </div>
+            </div>
+          </header>
+
+          {/* Main Tabbed Workspace */}
+          <Tabs
+            value={tab}
+            onValueChange={(v) => setTab(String(v))}
+            className="flex w-full flex-1 flex-col gap-0"
+          >
+            {/* Responsive Nav: Bottom dock on mobile, Top sub-bar on md+ desktop */}
+            <div className="fixed inset-x-0 bottom-0 z-20 border-t bg-background/90 backdrop-blur-md md:sticky md:top-14 md:bottom-auto md:border-t-0 md:border-b md:bg-background/80">
+              <div className="mx-auto w-full max-w-6xl px-3 py-2 md:px-6 md:py-2">
+                <TabsList className="grid h-12 w-full grid-cols-4 bg-muted/60 p-1 md:inline-flex md:h-9 md:w-auto md:gap-1">
+                  <TabsTrigger
+                    value="home"
+                    className="flex h-full flex-col items-center justify-center gap-0.5 text-[11px] md:flex-row md:gap-1.5 md:px-3.5 md:text-sm"
+                  >
+                    <HomeIcon className="size-4" />
+                    <span>概览</span>
+                  </TabsTrigger>
+                  <TabsTrigger
+                    value="profiles"
+                    className="flex h-full flex-col items-center justify-center gap-0.5 text-[11px] md:flex-row md:gap-1.5 md:px-3.5 md:text-sm"
+                  >
+                    <LayersIcon className="size-4" />
+                    <span>订阅与配置</span>
+                  </TabsTrigger>
+                  <TabsTrigger
+                    value="apps"
+                    className="flex h-full flex-col items-center justify-center gap-0.5 text-[11px] md:flex-row md:gap-1.5 md:px-3.5 md:text-sm"
+                  >
+                    <Grid2x2Icon className="size-4" />
+                    <span>分应用</span>
+                  </TabsTrigger>
+                  <TabsTrigger
+                    value="ops"
+                    className="flex h-full flex-col items-center justify-center gap-0.5 text-[11px] md:flex-row md:gap-1.5 md:px-3.5 md:text-sm"
+                  >
+                    <TerminalIcon className="size-4" />
+                    <span>运维</span>
+                  </TabsTrigger>
+                </TabsList>
+              </div>
+            </div>
+
+            <main className="mx-auto w-full max-w-6xl flex-1 px-4 pt-4 pb-24 md:px-6 md:pt-6 md:pb-10">
+              {initialLoading ? (
+                <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+                  <div className="flex flex-col gap-4 lg:col-span-7">
+                    <Skeleton className="h-52 w-full rounded-xl" />
+                    <Skeleton className="h-56 w-full rounded-xl" />
+                  </div>
+                  <div className="flex flex-col gap-4 lg:col-span-5">
+                    <Skeleton className="h-56 w-full rounded-xl" />
+                    <Skeleton className="h-44 w-full rounded-xl" />
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <TabsContent value="home" className="mt-0 w-full">
+                    <OverviewTab
+                      info={info}
+                      busyAction={busyAction}
+                      uiPreset={uiPreset}
+                      uiCustomUrl={uiCustomUrl}
+                      onTogglePower={handleTogglePower}
+                      onTogglePause={handleTogglePause}
+                      onReload={handleReload}
+                      onRestart={handleRestart}
+                      onSetMode={handleSetMode}
+                      onSetTether={handleSetTether}
+                      onToggleAutoStart={handleToggleAutoStart}
+                      onClearValErr={handleClearValErr}
+                      onChangeUiPreset={handleChangeUiPreset}
+                      onChangeUiCustomUrl={handleChangeUiCustomUrl}
+                      onOpenExternal={handleOpenExternal}
+                      onOpenEmbed={handleOpenEmbed}
+                      onJumpToProfiles={() => setTab("profiles")}
+                    />
+                  </TabsContent>
+
+                  <TabsContent value="profiles" className="mt-0 w-full">
+                    <ProfilesTab
+                      hasBak={info.hasBak}
+                      onRefreshInfo={() => refreshInfo(false)}
+                    />
+                  </TabsContent>
+
+                  <TabsContent value="apps" className="mt-0 w-full">
+                    <AppsTab
+                      initialMode={info.perappMode}
+                      onRefreshInfo={() => refreshInfo(false)}
+                    />
+                  </TabsContent>
+
+                  <TabsContent value="ops" className="mt-0 w-full">
+                    <OpsTab onRefreshInfo={() => refreshInfo(false)} />
+                  </TabsContent>
+                </>
+              )}
+            </main>
+          </Tabs>
+
+          <DashboardSheet
+            open={embedOpen}
+            url={dashboardUrl}
+            onOpenChange={setEmbedOpen}
+            onOpenExternal={handleOpenExternal}
+          />
+        </div>
+      </Toaster>
+    </TooltipProvider>
+  )
+}
+
+export default App
