@@ -1,0 +1,10 @@
+# Downloaded dependencies (fetched during build / CI)
+module/bin/
+module/geo/
+module/ui/
+module/core.version
+
+# Build artifacts
+*.zip
+dist/
+.DS_Store

@@ -1,0 +1,1225 @@
+#!/system/bin/sh
+# Mihomo TUN runtime controller — zero-modification passthrough for user config.yaml.
+# All runtime patching (minimal TUN/mark/controller + optional per-app UIDs) is written
+# exclusively to $DIR/run/runtime.yaml; $DIR/data/config.yaml is NEVER modified by ctl.sh.
+for _d in /data/adb/ksu/bin /data/adb/ap/bin /data/adb/magisk; do
+  [ -d "$_d" ] && PATH="$_d:$PATH"
+done
+export PATH
+
+DIR=/data/adb/mihomo_tun
+BIN=$DIR/bin/mihomo
+DATA=$DIR/data
+CFG=$DATA/config.yaml
+RUN_DIR=$DIR/run
+RUN_CFG=$RUN_DIR/runtime.yaml
+START_CFG=$RUN_DIR/start.yaml
+RELOAD_CFG=$RUN_DIR/reload.yaml
+LOGF=$DIR/logs/core.log
+VAL_LOG=$DIR/logs/validate.log
+PIDF=$RUN_DIR/core.pid
+WATCH_PIDF=$RUN_DIR/netwatch.pid
+LAST_UPLINK_FILE=$RUN_DIR/last_uplink
+TETHER_MODE_FILE=$DIR/tether_mode
+PERAPP_MODE_FILE=$DIR/perapp_mode
+PERAPP_PKGS_FILE=$DIR/perapp_packages
+
+active_cfg_file() {
+  if [ -s "$RUN_CFG" ]; then echo "$RUN_CFG"; else echo "$CFG"; fi
+}
+
+cfg_tun_device() {
+  f="$(active_cfg_file)"
+  [ -f "$f" ] || { echo "mihomo0"; return 0; }
+  d=$(sed -n '/^tun:[[:space:]]*\(#.*\)\{0,1\}$/,/^[^[:space:]#]/{
+    /^[[:space:]][[:space:]]*device:[[:space:]]*/{
+      s/^[[:space:]][[:space:]]*device:[[:space:]]*//
+      s/[[:space:]]*#.*$//
+      s/["'\''\r ]//g
+      p
+      q
+    }
+  }' "$f" 2>/dev/null)
+  case "$d" in
+    ""|*[!A-Za-z0-9_.-]*) echo "mihomo0" ;;
+    *) echo "$d" ;;
+  esac
+}
+
+cfg_routing_mark() {
+  f="$(active_cfg_file)"
+  [ -f "$f" ] || { echo "16777216"; return 0; }
+  m=$(sed -n 's/^routing-mark:[[:space:]]*//p' "$f" 2>/dev/null | head -n 1 | sed 's/[[:space:]]*#.*$//' | tr -d "\"'\r ")
+  case "$m" in
+    0x*|0X*) m=$((m)) 2>/dev/null || m="" ;;
+  esac
+  case "$m" in
+    ''|*[!0-9]*|0) echo "16777216" ;;
+    *) echo "$m" ;;
+  esac
+}
+
+cfg_port() {
+  f="${1:-$(active_cfg_file)}"
+  p=$(sed -n 's/^external-controller:[[:space:]]*//p' "$f" 2>/dev/null | head -n 1 | sed 's/[[:space:]]*#.*$//' | tr -d "\"'\r " | sed -n 's/.*:\([0-9][0-9]*\)$/\1/p')
+  [ -n "$p" ] && echo "$p" || echo "9090"
+}
+
+cfg_secret() {
+  f="${1:-$(active_cfg_file)}"
+  raw=$(sed -n 's/^secret:[[:space:]]*//p' "$f" 2>/dev/null | head -n 1 | tr -d '\r')
+  case "$raw" in
+    \"*\"*) printf '%s' "$raw" | sed 's/^"//; s/".*$//' ;;
+    \'*\'*) printf '%s' "$raw" | sed "s/^'//; s/'.*$//" ;;
+    *) printf '%s' "$raw" | sed 's/[[:space:]]*#.*$//; s/[[:space:]]*$//' ;;
+  esac
+}
+
+cfg_external_ui() {
+  f="${1:-$(active_cfg_file)}"
+  raw=$(sed -n 's/^external-ui:[[:space:]]*//p' "$f" 2>/dev/null | head -n 1 | tr -d '\r')
+  case "$raw" in
+    \"*\"*) printf '%s' "$raw" | sed 's/^"//; s/".*$//' ;;
+    \'*\'*) printf '%s' "$raw" | sed "s/^'//; s/'.*$//" ;;
+    *) printf '%s' "$raw" | sed 's/[[:space:]]*#.*$//; s/[[:space:]]*$//' ;;
+  esac
+}
+
+cfg_external_ui_name() {
+  f="${1:-$(active_cfg_file)}"
+  raw=$(sed -n 's/^external-ui-name:[[:space:]]*//p' "$f" 2>/dev/null | head -n 1 | tr -d '\r')
+  case "$raw" in
+    \"*\"*) printf '%s' "$raw" | sed 's/^"//; s/".*$//' ;;
+    \'*\'*) printf '%s' "$raw" | sed "s/^'//; s/'.*$//" ;;
+    *) printf '%s' "$raw" | sed 's/[[:space:]]*#.*$//; s/[[:space:]]*$//' ;;
+  esac
+}
+
+refresh_runtime_vars() {
+  SELF_MARK_DEC="$(cfg_routing_mark)"
+  SELF_MARK="$(printf '0x%x' "$SELF_MARK_DEC" 2>/dev/null || echo '0x1000000')"
+  TUN="$(cfg_tun_device)"
+}
+
+refresh_runtime_vars
+
+is_running() {
+  [ -f "$PIDF" ] || return 1
+  P=$(cat "$PIDF" 2>/dev/null)
+  [ -n "$P" ] || return 1
+  kill -0 "$P" 2>/dev/null || return 1
+  tr '\0' ' ' < "/proc/$P/cmdline" 2>/dev/null | grep -q mihomo || return 1
+  return 0
+}
+
+tether_mode() {
+  m=$(cat "$TETHER_MODE_FILE" 2>/dev/null | tr -d '\r\n ')
+  case "$m" in
+    proxy|bypass|off) echo "$m" ;;
+    *) echo "proxy" ;;
+  esac
+}
+
+perapp_mode() {
+  m=$(cat "$PERAPP_MODE_FILE" 2>/dev/null | tr -d '\r\n ')
+  case "$m" in
+    blacklist|whitelist|off) echo "$m" ;;
+    *) echo "off" ;;
+  esac
+}
+
+# Resolve configured package names -> deduplicated numeric UIDs.
+# Reads /data/system/packages.list first (fast, works at early boot before pm is ready),
+# falling back to `pm list packages -U`.
+resolve_perapp_uids() {
+  pmode="$(perapp_mode)"
+  [ "$pmode" = "off" ] && return 0
+  [ -s "$PERAPP_PKGS_FILE" ] || return 0
+  uids=""
+  if [ -r /data/system/packages.list ] && command -v awk >/dev/null 2>&1; then
+    while IFS= read -r pkg || [ -n "$pkg" ]; do
+      pkg=$(printf '%s' "$pkg" | tr -d '\r\n ')
+      [ -n "$pkg" ] || continue
+      case "$pkg" in \#*) continue ;; esac
+      u=$(grep -m 1 "^${pkg}[[:space:]]" /data/system/packages.list 2>/dev/null | sed -n 's/^[^[:space:]]*[[:space:]][[:space:]]*\([0-9][0-9]*\).*/\1/p')
+      [ -n "$u" ] && uids="$uids $u"
+    done < "$PERAPP_PKGS_FILE"
+  elif command -v pm >/dev/null 2>&1; then
+    pmlist="$(pm list packages -U 2>/dev/null)"
+    while IFS= read -r pkg || [ -n "$pkg" ]; do
+      pkg=$(printf '%s' "$pkg" | tr -d '\r\n ')
+      [ -n "$pkg" ] || continue
+      case "$pkg" in \#*) continue ;; esac
+      u=$(printf '%s\n' "$pmlist" | grep -m 1 "^package:${pkg}[[:space:]]" | sed -n 's/.*uid:\([0-9][0-9]*\).*/\1/p')
+      [ -n "$u" ] && uids="$uids $u"
+    done < "$PERAPP_PKGS_FILE"
+  fi
+  # In whitelist + tether proxy mode, allow Android dnsmasq (UID 1052) into TUN dns-hijack.
+  if [ "$pmode" = "whitelist" ] && [ "$(tether_mode)" = "proxy" ] && [ -n "$uids" ]; then
+    uids="$uids 1052"
+  fi
+  for u in $uids; do echo "$u"; done | sort -nu
+}
+
+# Build ephemeral $RUN_CFG from user's $CFG without ever modifying $CFG.
+build_runtime_cfg() {
+  OUT="${1:-$RUN_CFG}"
+  mkdir -p "$RUN_DIR" "$DATA" "$DIR/logs" 2>/dev/null
+  if [ ! -s "$CFG" ]; then
+    echo "error: config file missing or empty: $CFG" >&2
+    return 1
+  fi
+  CLEAN="$RUN_DIR/.clean.tmp"
+  sed '1s/^\xef\xbb\xbf//; /^[[:space:]]*---[[:space:]]*$/d; /^[[:space:]]*\.\.\.[[:space:]]*$/d' "$CFG" > "$CLEAN"
+
+  HAS_CTRL=0
+  CTRL_VAL=$(sed -n 's/^external-controller:[[:space:]]*//p' "$CLEAN" 2>/dev/null | head -n 1 | sed 's/[[:space:]]*#.*$//' | tr -d "\"'\r ")
+  case "$CTRL_VAL" in *:*) HAS_CTRL=1 ;; esac
+
+  HAS_MARK=0
+  grep -q '^routing-mark:' "$CLEAN" 2>/dev/null && HAS_MARK=1
+
+  HAS_UI=0
+  grep -q '^external-ui:' "$CLEAN" 2>/dev/null && HAS_UI=1
+  BUNDLED_UI=0
+  [ -f "$DATA/ui/zashboard/index.html" ] && BUNDLED_UI=1
+
+  HAS_TUN=0
+  grep -qE '^tun:[[:space:]]*(#.*)?$|^tun:[[:space:]]*\{[[:space:]]*\}' "$CLEAN" 2>/dev/null && HAS_TUN=1
+
+  PMODE="$(perapp_mode)"
+  PUIDS="$(resolve_perapp_uids)"
+  APPLY_UIDS=0
+  UID_KEY=""
+  if [ "$PMODE" = "blacklist" ] && [ -n "$PUIDS" ]; then
+    APPLY_UIDS=1
+    UID_KEY="exclude-uid"
+  elif [ "$PMODE" = "whitelist" ] && [ -n "$PUIDS" ]; then
+    APPLY_UIDS=1
+    UID_KEY="include-uid"
+  fi
+
+  {
+    if [ "$HAS_CTRL" -eq 0 ]; then
+      echo "external-controller: 127.0.0.1:9090"
+    fi
+    if [ "$HAS_MARK" -eq 0 ]; then
+      echo "routing-mark: 16777216"
+    fi
+    if [ "$HAS_UI" -eq 0 ] && [ "$BUNDLED_UI" -eq 1 ]; then
+      echo "external-ui: ui/zashboard"
+    fi
+
+    if [ "$HAS_TUN" -eq 1 ]; then
+      IN_TUN=0
+      SKIP_UID=0
+      T_EN=0; T_AR=0; T_AD=0; T_DEV=0; T_IND="  "
+      flush_tun_tail() {
+        [ "$T_EN" -eq 0 ] && printf '%senable: true\n' "$T_IND"
+        [ "$T_DEV" -eq 0 ] && printf '%sdevice: mihomo0\n' "$T_IND"
+        [ "$T_AR" -eq 0 ] && printf '%sauto-route: true\n' "$T_IND"
+        [ "$T_AD" -eq 0 ] && printf '%sauto-detect-interface: false\n' "$T_IND"
+        if [ "$APPLY_UIDS" -eq 1 ]; then
+          printf '%s%s:\n' "$T_IND" "$UID_KEY"
+          for u in $PUIDS; do
+            printf '%s  - %s\n' "$T_IND" "$u"
+          done
+        fi
+      }
+      while IFS= read -r line || [ -n "$line" ]; do
+        if [ "$HAS_CTRL" -eq 0 ]; then
+          case "$line" in external-controller:*) continue ;; esac
+        fi
+        if [ "$IN_TUN" -eq 0 ]; then
+          case "$line" in
+            tun:*"{}"*)
+              echo "tun:"
+              IN_TUN=1
+              continue
+              ;;
+            tun:*)
+              echo "$line"
+              IN_TUN=1
+              continue
+              ;;
+          esac
+          printf '%s\n' "$line"
+        else
+          case "$line" in
+            ""|" "*|"	"*|"#"*)
+              case "$line" in
+                " "*|"	"*)
+                  if [ "$T_EN" -eq 0 ] && [ "$T_AR" -eq 0 ] && [ "$T_AD" -eq 0 ] && [ "$T_DEV" -eq 0 ]; then
+                    _lead=$(printf '%s' "$line" | sed -n 's/^\([[:space:]][[:space:]]*\)[A-Za-z0-9_<-].*/\1/p')
+                    [ -n "$_lead" ] && T_IND="$_lead"
+                  fi
+                  if [ "$SKIP_UID" -eq 1 ]; then
+                    case "$line" in
+                      "${T_IND} "*|"${T_IND}	"*|*"- "*)
+                        continue
+                        ;;
+                      *)
+                        SKIP_UID=0
+                        ;;
+                    esac
+                  fi
+                  if [ "$APPLY_UIDS" -eq 1 ]; then
+                    case "$line" in
+                      "${T_IND}include-uid:"*|"${T_IND}exclude-uid:"*)
+                        SKIP_UID=1
+                        continue
+                        ;;
+                    esac
+                  fi
+                  case "$line" in
+                    "${T_IND}enable:"*)
+                      T_EN=1; printf '%senable: true\n' "$T_IND"; continue ;;
+                    "${T_IND}auto-route:"*)
+                      T_AR=1; printf '%sauto-route: true\n' "$T_IND"; continue ;;
+                    "${T_IND}auto-detect-interface:"*)
+                      T_AD=1; printf '%sauto-detect-interface: false\n' "$T_IND"; continue ;;
+                    "${T_IND}device:"*)
+                      T_DEV=1; printf '%s\n' "$line"; continue ;;
+                  esac
+                  ;;
+                "")
+                  [ "$SKIP_UID" -eq 1 ] && continue
+                  ;;
+              esac
+              printf '%s\n' "$line"
+              ;;
+            *)
+              SKIP_UID=0
+              flush_tun_tail
+              IN_TUN=0
+              printf '%s\n' "$line"
+              ;;
+          esac
+        fi
+      done < "$CLEAN"
+      [ "$IN_TUN" -eq 1 ] && flush_tun_tail
+    else
+      if [ "$HAS_CTRL" -eq 0 ]; then
+        grep -v '^external-controller:' "$CLEAN"
+      else
+        cat "$CLEAN"
+      fi
+      echo ""
+      echo "tun:"
+      echo "  enable: true"
+      echo "  stack: mixed"
+      echo "  device: mihomo0"
+      echo "  auto-route: true"
+      echo "  auto-detect-interface: false"
+      echo "  dns-hijack:"
+      echo "    - any:53"
+      echo "  mtu: 9000"
+      if [ "$APPLY_UIDS" -eq 1 ]; then
+        printf '  %s:\n' "$UID_KEY"
+        for u in $PUIDS; do
+          printf '    - %s\n' "$u"
+        done
+      fi
+    fi
+  } > "$OUT"
+  rm -f "$CLEAN"
+  chmod 644 "$OUT" 2>/dev/null
+  return 0
+}
+
+validate_runtime_cfg() {
+  CAND="${1:-$RUN_CFG}"
+  [ -x "$BIN" ] || { echo "error: binary missing: $BIN" >&2; return 1; }
+  VOUT=$("$BIN" -t -d "$DATA" -f "$CAND" 2>&1)
+  VRC=$?
+  if [ "$VRC" -ne 0 ] || ! printf '%s\n' "$VOUT" | grep -q "test is successful"; then
+    VCLEAN=$(printf '%s\n' "$VOUT" | sed -E 's#https?://[^[:space:]"'\'']+#<url>#g')
+    VSUM=$(printf '%s\n' "$VCLEAN" | grep -iE 'fatal|error' | head -n 1 | tr '\r\n' ' ')
+    [ -z "$VSUM" ] && VSUM="config validation failed (rc=$VRC)"
+    mkdir -p "$DIR/logs" 2>/dev/null
+    printf '[%s] %s\n%s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null)" "$VSUM" "$VCLEAN" > "$VAL_LOG" 2>/dev/null
+    printf '%s\n' "$VSUM" >&2
+    return 1
+  fi
+  rm -f "$VAL_LOG" 2>/dev/null
+  return 0
+}
+
+# ---------- routing / anti-loopback / IPv6 / tethering ----------
+
+cleanup_netprobe() {
+  while ip rule del pref 8930 2>/dev/null; do :; done
+  while ip -6 rule del pref 8930 2>/dev/null; do :; done
+  return 0
+}
+
+cleanup_rules() {
+  guard=0
+  while [ $guard -lt 80 ]; do
+    guard=$((guard+1))
+    pref=$(ip rule show 2>/dev/null | sed -n 's/^\([0-9][0-9]*\):.*lookup 2022.*/\1/p' | head -n 1)
+    [ -n "$pref" ] || break
+    ip rule del pref "$pref" 2>/dev/null || break
+  done
+  for p in 8920 9000 9001 9010; do
+    while ip rule del pref "$p" 2>/dev/null; do :; done
+  done
+  ip route flush table 2022 2>/dev/null
+
+  guard=0
+  while [ $guard -lt 80 ]; do
+    guard=$((guard+1))
+    pref=$(ip -6 rule show 2>/dev/null | sed -n 's/^\([0-9][0-9]*\):.*lookup 2022.*/\1/p' | head -n 1)
+    [ -n "$pref" ] || break
+    ip -6 rule del pref "$pref" 2>/dev/null || break
+  done
+  for p in 8920 9000 9001 9010; do
+    while ip -6 rule del pref "$p" 2>/dev/null; do :; done
+  done
+  ip -6 route flush table 2022 2>/dev/null
+
+  ip link set "$TUN" down 2>/dev/null
+  ip link del "$TUN" 2>/dev/null
+  if [ "$TUN" != "mihomo0" ]; then
+    ip link set mihomo0 down 2>/dev/null
+    ip link del mihomo0 2>/dev/null
+  fi
+  cleanup_netprobe
+  rm -f "$LAST_UPLINK_FILE" "$START_CFG" "$RELOAD_CFG" 2>/dev/null
+  return 0
+}
+
+sync_self_bypass() {
+  is_running || {
+    while ip rule del pref 8920 2>/dev/null; do :; done
+    while ip -6 rule del pref 8920 2>/dev/null; do :; done
+    return 0
+  }
+  sb_r4="$(ip rule show 2>/dev/null)"
+  if printf '%s\n' "$sb_r4" | grep -q '^9010:'; then
+    if ! printf '%s\n' "$sb_r4" | grep -q '^8920:'; then
+      ip rule add pref 8920 fwmark "$SELF_MARK/$SELF_MARK" goto 9010 2>/dev/null
+    fi
+  else
+    while ip rule del pref 8920 2>/dev/null; do :; done
+  fi
+  sb_r6="$(ip -6 rule show 2>/dev/null)"
+  if printf '%s\n' "$sb_r6" | grep -q '^9010:'; then
+    if ! printf '%s\n' "$sb_r6" | grep -q '^8920:'; then
+      ip -6 rule add pref 8920 fwmark "$SELF_MARK/$SELF_MARK" goto 9010 2>/dev/null
+    fi
+  else
+    while ip -6 rule del pref 8920 2>/dev/null; do :; done
+  fi
+  return 0
+}
+
+has_self_bypass() {
+  hb_r4="${1:-$(ip rule show 2>/dev/null)}"
+  hb_r6="$2"
+  printf '%s\n' "$hb_r4" | grep -q '^8920:' || return 1
+  if [ -n "$hb_r6" ] && printf '%s\n' "$hb_r6" | grep -q '^9010:'; then
+    printf '%s\n' "$hb_r6" | grep -q '^8920:' || return 1
+  fi
+  return 0
+}
+
+has_kernel_default_routing() {
+  kd_r4="$1"
+  kd_r6="$2"
+  if printf '%s\n%s\n' "$kd_r4" "$kd_r6" | grep -Eq '^(31000|22000):.*fwmark 0x0/0xffff.*lookup'; then
+    return 0
+  fi
+  ip -4 route show table main 2>/dev/null | grep -q '^default ' && return 0
+  ip -6 route show table main 2>/dev/null | grep -q '^default ' && return 0
+  return 1
+}
+
+mark_routing_ready() {
+  mr_cfg="$1"; mr_r4="$2"; mr_r6="$3"
+  printf '%s' "$mr_cfg" | grep -Eq "\"routing-mark\":[[:space:]]*$SELF_MARK_DEC([^0-9]|$)" || return 1
+  has_self_bypass "$mr_r4" "$mr_r6" || return 1
+  has_kernel_default_routing "$mr_r4" "$mr_r6" || return 1
+  return 0
+}
+
+ipv6_disabled() { grep -q 'IP-CIDR6,::/0,REJECT' "$(active_cfg_file)" 2>/dev/null; }
+
+block_tun_ipv6() {
+  command -v ip6tables >/dev/null 2>&1 || return 0
+  ipv6_disabled || return 0
+  ip6tables -w 3 -C OUTPUT -o "$TUN" -j REJECT --reject-with icmp6-port-unreachable 2>/dev/null ||
+    ip6tables -w 3 -I OUTPUT 1 -o "$TUN" -j REJECT --reject-with icmp6-port-unreachable 2>/dev/null
+}
+
+cleanup_ipv6() {
+  command -v ip6tables >/dev/null 2>&1 || return 0
+  while ip6tables -w 3 -D OUTPUT -o "$TUN" -j REJECT 2>/dev/null; do :; done
+  while ip6tables -w 3 -D OUTPUT -o "$TUN" -j REJECT --reject-with icmp6-port-unreachable 2>/dev/null; do :; done
+  if [ "$TUN" != "mihomo0" ]; then
+    while ip6tables -w 3 -D OUTPUT -o mihomo0 -j REJECT --reject-with icmp6-port-unreachable 2>/dev/null; do :; done
+  fi
+}
+
+sync_ipv6() { cleanup_ipv6; block_tun_ipv6; return 0; }
+
+tether_ifaces_from_rules() {
+  { printf '%s\n' "$1"; printf '%s\n' "$2"; } |
+    grep -E '^(1[89][0-9]{3}|2[01][0-9]{3}):' |
+    sed -n 's/.* iif \([^ ]*\).*/\1/p' |
+    grep -Ev "^(lo|${TUN}|mihomo0|tun|utun|dummy|abd_)" |
+    sort -u
+}
+
+tether_ifaces() {
+  tether_ifaces_from_rules "$(ip rule show 2>/dev/null)" "$(ip -6 rule show 2>/dev/null)"
+}
+
+tether_upstream_table() {
+  ip rule show 2>/dev/null |
+    grep -E '^(1[89][0-9]{3}|2[01][0-9]{3}):' |
+    grep " iif $1 " |
+    sed -n 's/.* lookup \([^ ]*\).*/\1/p' |
+    grep -vx 'local_network' |
+    head -n 1
+}
+
+tether_iface_cidrs() {
+  {
+    ip -4 route show table main dev "$1" scope link 2>/dev/null
+    ip -4 route show table local_network dev "$1" 2>/dev/null
+    ip -4 route show table "$1" dev "$1" 2>/dev/null
+  } | sed -n 's/^\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\/[0-9][0-9]*\).*/\1/p' | sort -u
+}
+
+cleanup_tether() {
+  for p in 8940 8941 8950 8960; do
+    while ip rule del pref "$p" 2>/dev/null; do :; done
+    while ip -6 rule del pref "$p" 2>/dev/null; do :; done
+  done
+  if command -v iptables >/dev/null 2>&1; then
+    while iptables -w 3 -D FORWARD -j MIHOMO_TETHER_FWD 2>/dev/null; do :; done
+    iptables -w 3 -F MIHOMO_TETHER_FWD 2>/dev/null; iptables -w 3 -X MIHOMO_TETHER_FWD 2>/dev/null
+    while iptables -w 3 -t nat -D PREROUTING -j MIHOMO_TETHER_DNS 2>/dev/null; do :; done
+    iptables -w 3 -t nat -F MIHOMO_TETHER_DNS 2>/dev/null; iptables -w 3 -t nat -X MIHOMO_TETHER_DNS 2>/dev/null
+    while iptables -w 3 -t nat -D POSTROUTING -j MIHOMO_TETHER_NAT 2>/dev/null; do :; done
+    iptables -w 3 -t nat -F MIHOMO_TETHER_NAT 2>/dev/null; iptables -w 3 -t nat -X MIHOMO_TETHER_NAT 2>/dev/null
+    while iptables -w 3 -t mangle -D FORWARD -j MIHOMO_TETHER_MANGLE 2>/dev/null; do :; done
+    iptables -w 3 -t mangle -F MIHOMO_TETHER_MANGLE 2>/dev/null; iptables -w 3 -t mangle -X MIHOMO_TETHER_MANGLE 2>/dev/null
+  fi
+  if command -v ip6tables >/dev/null 2>&1; then
+    while ip6tables -w 3 -D FORWARD -j MIHOMO_TETHER_FWD6 2>/dev/null; do :; done
+    ip6tables -w 3 -F MIHOMO_TETHER_FWD6 2>/dev/null; ip6tables -w 3 -X MIHOMO_TETHER_FWD6 2>/dev/null
+    while ip6tables -w 3 -D INPUT -j MIHOMO_TETHER_IN6 2>/dev/null; do :; done
+    ip6tables -w 3 -F MIHOMO_TETHER_IN6 2>/dev/null; ip6tables -w 3 -X MIHOMO_TETHER_IN6 2>/dev/null
+  fi
+  return 0
+}
+
+sync_tether() {
+  cleanup_tether
+  mode="$(tether_mode)"
+  [ "$mode" = "off" ] && return 0
+  is_running || return 0
+  ifaces="$(tether_ifaces)"
+  [ -n "$ifaces" ] || return 0
+
+  ip rule add pref 8940 lookup local_network suppress_prefixlength 0 2>/dev/null ||
+    ip rule add pref 8940 lookup 97 suppress_prefixlength 0 2>/dev/null
+  ip -6 rule add pref 8940 lookup local_network suppress_prefixlength 0 2>/dev/null ||
+    ip -6 rule add pref 8940 lookup 97 suppress_prefixlength 0 2>/dev/null
+  for tif in $ifaces; do
+    ip rule add pref 8941 lookup "$tif" suppress_prefixlength 0 2>/dev/null
+    ip -6 rule add pref 8941 lookup "$tif" suppress_prefixlength 0 2>/dev/null
+    for cidr in $(tether_iface_cidrs "$tif"); do
+      ip rule add pref 8941 to "$cidr" lookup main 2>/dev/null
+    done
+  done
+
+  if [ "$mode" = "bypass" ]; then
+    has_9010_v4=0; ip rule show 2>/dev/null | grep -q '^9010:' && has_9010_v4=1
+    has_9010_v6=0; ip -6 rule show 2>/dev/null | grep -q '^9010:' && has_9010_v6=1
+    [ "$has_9010_v4" -eq 1 ] && ip rule add pref 8950 uidrange 1052-1052 goto 9010 2>/dev/null
+    [ "$has_9010_v6" -eq 1 ] && ip -6 rule add pref 8950 uidrange 1052-1052 goto 9010 2>/dev/null
+    for tif in $ifaces; do
+      if [ "$has_9010_v4" -eq 1 ]; then
+        ip rule add pref 8950 iif "$tif" goto 9010 2>/dev/null
+      else
+        utbl="$(tether_upstream_table "$tif")"
+        [ -n "$utbl" ] && ip rule add pref 8950 iif "$tif" lookup "$utbl" 2>/dev/null
+      fi
+      [ "$has_9010_v6" -eq 1 ] && ip -6 rule add pref 8950 iif "$tif" goto 9010 2>/dev/null
+    done
+    echo "level=info msg=\"[tether] mode=bypass applied for: $(echo $ifaces)\"" >> "$LOGF"
+    return 0
+  fi
+
+  ip link show "$TUN" >/dev/null 2>&1 || return 0
+  echo 1 > /proc/sys/net/ipv4/ip_forward 2>/dev/null
+
+  if command -v iptables >/dev/null 2>&1; then
+    iptables -w 3 -N MIHOMO_TETHER_FWD 2>/dev/null; iptables -w 3 -F MIHOMO_TETHER_FWD 2>/dev/null
+    iptables -w 3 -t nat -N MIHOMO_TETHER_DNS 2>/dev/null; iptables -w 3 -t nat -F MIHOMO_TETHER_DNS 2>/dev/null
+    iptables -w 3 -t nat -N MIHOMO_TETHER_NAT 2>/dev/null; iptables -w 3 -t nat -F MIHOMO_TETHER_NAT 2>/dev/null
+    iptables -w 3 -t mangle -N MIHOMO_TETHER_MANGLE 2>/dev/null; iptables -w 3 -t mangle -F MIHOMO_TETHER_MANGLE 2>/dev/null
+  fi
+  if command -v ip6tables >/dev/null 2>&1; then
+    ip6tables -w 3 -N MIHOMO_TETHER_FWD6 2>/dev/null; ip6tables -w 3 -F MIHOMO_TETHER_FWD6 2>/dev/null
+    ip6tables -w 3 -N MIHOMO_TETHER_IN6 2>/dev/null; ip6tables -w 3 -F MIHOMO_TETHER_IN6 2>/dev/null
+  fi
+
+  added_nat=0
+  for tif in $ifaces; do
+    ip rule add pref 8960 iif "$tif" lookup 2022 2>/dev/null
+    ip -6 rule add pref 8960 iif "$tif" lookup 2022 2>/dev/null
+    if command -v iptables >/dev/null 2>&1; then
+      iptables -w 3 -t nat -A MIHOMO_TETHER_DNS -i "$tif" -p udp --dport 53 -j DNAT --to-destination 198.18.0.2:53 2>/dev/null
+      iptables -w 3 -t nat -A MIHOMO_TETHER_DNS -i "$tif" -p tcp --dport 53 -j DNAT --to-destination 198.18.0.2:53 2>/dev/null
+      iptables -w 3 -A MIHOMO_TETHER_FWD -i "$tif" -o "$TUN" -j ACCEPT 2>/dev/null
+      iptables -w 3 -A MIHOMO_TETHER_FWD -i "$TUN" -o "$tif" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null ||
+        iptables -w 3 -A MIHOMO_TETHER_FWD -i "$TUN" -o "$tif" -j ACCEPT 2>/dev/null
+      for cidr in $(tether_iface_cidrs "$tif"); do
+        iptables -w 3 -t nat -A MIHOMO_TETHER_NAT -s "$cidr" -o "$TUN" -j MASQUERADE 2>/dev/null && added_nat=1
+      done
+      iptables -w 3 -t mangle -A MIHOMO_TETHER_MANGLE -i "$tif" -o "$TUN" -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null
+    fi
+    if command -v ip6tables >/dev/null 2>&1; then
+      ip6tables -w 3 -A MIHOMO_TETHER_FWD6 -i "$tif" -o "$TUN" -j REJECT --reject-with icmp6-port-unreachable 2>/dev/null
+      ip6tables -w 3 -A MIHOMO_TETHER_IN6 -i "$tif" -p udp --dport 53 -j REJECT --reject-with icmp6-port-unreachable 2>/dev/null
+      ip6tables -w 3 -A MIHOMO_TETHER_IN6 -i "$tif" -p tcp --dport 53 -j REJECT --reject-with icmp6-port-unreachable 2>/dev/null
+    fi
+  done
+
+  if command -v iptables >/dev/null 2>&1; then
+    [ "$added_nat" -eq 0 ] && iptables -w 3 -t nat -A MIHOMO_TETHER_NAT ! -s 198.18.0.0/30 -o "$TUN" -j MASQUERADE 2>/dev/null
+    iptables -w 3 -I FORWARD 1 -j MIHOMO_TETHER_FWD 2>/dev/null
+    iptables -w 3 -t nat -I PREROUTING 1 -j MIHOMO_TETHER_DNS 2>/dev/null
+    iptables -w 3 -t nat -I POSTROUTING 1 -j MIHOMO_TETHER_NAT 2>/dev/null
+    iptables -w 3 -t mangle -I FORWARD 1 -j MIHOMO_TETHER_MANGLE 2>/dev/null
+  fi
+  if command -v ip6tables >/dev/null 2>&1; then
+    ip6tables -w 3 -I FORWARD 1 -j MIHOMO_TETHER_FWD6 2>/dev/null
+    ip6tables -w 3 -I INPUT 1 -j MIHOMO_TETHER_IN6 2>/dev/null
+  fi
+  echo "level=info msg=\"[tether] mode=proxy applied for: $(echo $ifaces)\"" >> "$LOGF"
+  return 0
+}
+
+# ---------- HTTP controller helper & uplink detection ----------
+
+raw_http() {
+  method="$1"; path="$2"; body="$3"
+  port="$(cfg_port)"
+  sec="$(cfg_secret)"
+  blen=$(printf '%s' "$body" | wc -c | tr -d ' ')
+  if command -v curl >/dev/null 2>&1; then
+    if [ -n "$sec" ]; then
+      if [ "$blen" -gt 0 ]; then
+        curl -sS -m 3 -X "$method" -H "Authorization: Bearer $sec" -H "Content-Type: application/json" -d "$body" "http://127.0.0.1:$port$path" 2>/dev/null
+      else
+        curl -sS -m 3 -X "$method" -H "Authorization: Bearer $sec" "http://127.0.0.1:$port$path" 2>/dev/null
+      fi
+    else
+      if [ "$blen" -gt 0 ]; then
+        curl -sS -m 3 -X "$method" -H "Content-Type: application/json" -d "$body" "http://127.0.0.1:$port$path" 2>/dev/null
+      else
+        curl -sS -m 3 -X "$method" "http://127.0.0.1:$port$path" 2>/dev/null
+      fi
+    fi
+  elif command -v nc >/dev/null 2>&1; then
+    if [ -n "$sec" ]; then
+      printf '%s %s HTTP/1.1\r\nHost: 127.0.0.1:%s\r\nAuthorization: Bearer %s\r\nContent-Type: application/json\r\nContent-Length: %s\r\nConnection: close\r\n\r\n%s' \
+        "$method" "$path" "$port" "$sec" "$blen" "$body" | nc -w 3 127.0.0.1 "$port" 2>/dev/null
+    else
+      printf '%s %s HTTP/1.1\r\nHost: 127.0.0.1:%s\r\nContent-Type: application/json\r\nContent-Length: %s\r\nConnection: close\r\n\r\n%s' \
+        "$method" "$path" "$port" "$blen" "$body" | nc -w 3 127.0.0.1 "$port" 2>/dev/null
+    fi
+  fi
+}
+
+is_valid_uplink_name() {
+  [ "$1" = "$TUN" ] && return 1
+  case "$1" in
+    ""|local|main|default|local_network|mihomo0|lo|tun*|utun*|dummy*|abd_*|*_local|rndis*|ncm*|swlan*|ap[0-9]*|ap_*|softap*|bt-pan) return 1 ;;
+  esac
+  case "$1" in *[!0-9]*) ;; *) return 1 ;; esac
+  case "$1" in *[!A-Za-z0-9_.-]*) return 1 ;; esac
+  [ -d "/sys/class/net/$1" ] || return 1
+  return 0
+}
+
+iface_addr_token() {
+  [ -n "$1" ] || return 0
+  ip4=$(ip -4 addr show dev "$1" scope global 2>/dev/null | sed -n 's/.*inet \([^/ ]*\).*/\1/p' | head -n 1)
+  if [ -n "$ip4" ]; then echo "$ip4"; return 0; fi
+  ip6=$(ip -6 addr show dev "$1" scope global 2>/dev/null | grep -v 'temporary' | grep -v 'deprecated' | sed -n 's/.*inet6 \([^/ ]*\).*/\1/p' | head -n 1)
+  [ -z "$ip6" ] && ip6=$(ip -6 addr show dev "$1" scope global 2>/dev/null | grep -v 'deprecated' | sed -n 's/.*inet6 \([^/ ]*\).*/\1/p' | head -n 1)
+  echo "$ip6"
+}
+
+resolve_table_uplink() {
+  tbl="$1"
+  [ -n "$tbl" ] || return 1
+  case "$tbl" in local|main|default|local_network|2022|233|234) return 1 ;; esac
+  dev=$(ip -4 route show table "$tbl" 2>/dev/null | sed -n '/^default /s/.* dev \([^ ]*\).*/\1/p' | head -n 1)
+  [ -z "$dev" ] && dev=$(ip -6 route show table "$tbl" 2>/dev/null | sed -n '/^default /s/.* dev \([^ ]*\).*/\1/p' | head -n 1)
+  [ -n "$dev" ] || return 1
+  is_valid_uplink_name "$dev" || return 1
+  [ -n "$(iface_addr_token "$dev")" ] || return 1
+  echo "$dev"
+  return 0
+}
+
+default_uplink_from_rules() {
+  du_r4="$1"; du_r6="$2"
+  for pref in 31000 22000; do
+    for tbl in $(printf '%s\n' "$du_r4" | sed -n "s/^${pref}:.*lookup \([^ ]*\).*/\1/p"); do
+      if dev="$(resolve_table_uplink "$tbl")"; then echo "$dev"; return 0; fi
+    done
+    if [ -n "$du_r6" ]; then
+      for tbl in $(printf '%s\n' "$du_r6" | sed -n "s/^${pref}:.*lookup \([^ ]*\).*/\1/p"); do
+        if dev="$(resolve_table_uplink "$tbl")"; then echo "$dev"; return 0; fi
+      done
+    fi
+  done
+  dev=$(ip -4 route show table main 2>/dev/null | sed -n '/^default /s/.* dev \([^ ]*\).*/\1/p' | head -n 1)
+  [ -z "$dev" ] && dev=$(ip -6 route show table main 2>/dev/null | sed -n '/^default /s/.* dev \([^ ]*\).*/\1/p' | head -n 1)
+  if is_valid_uplink_name "$dev" && [ -n "$(iface_addr_token "$dev")" ]; then echo "$dev"; return 0; fi
+  echo ""
+}
+
+default_uplink_iface() {
+  r4="$(ip rule show 2>/dev/null)"
+  dev="$(default_uplink_from_rules "$r4" "")"
+  [ -n "$dev" ] && { echo "$dev"; return 0; }
+  default_uplink_from_rules "$r4" "$(ip -6 rule show 2>/dev/null)"
+}
+
+standby_probe_marks_from_rules() {
+  sp_cur="$1"; sp_r4="$2"; sp_r6="$3"
+  [ -n "$sp_cur" ] || return 0
+  { printf '%s\n' "$sp_r4"; printf '%s\n' "$sp_r6"; } |
+    grep -E '^(13000|16000):' |
+    sed -n 's/^[0-9]*:.*fwmark \(0x1[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]\)\/0x1ffff.* lookup \([^ ]*\).*/\1 \2/p' |
+    sort -u |
+    while read -r mark tbl; do
+      [ -n "$mark" ] && [ -n "$tbl" ] || continue
+      dev="$(resolve_table_uplink "$tbl")" || continue
+      [ "$dev" != "$sp_cur" ] && echo "$mark"
+    done | sort -u
+}
+
+sync_netprobe() {
+  sn_cur="$1"
+  sn_r4="${2:-$(ip rule show 2>/dev/null)}"
+  sn_r6="${3:-$(ip -6 rule show 2>/dev/null)}"
+  cleanup_netprobe
+  is_running || return 0
+  [ -n "$sn_cur" ] || return 0
+  marks="$(standby_probe_marks_from_rules "$sn_cur" "$sn_r4" "$sn_r6")"
+  [ -n "$marks" ] || return 0
+  has_9010_v4=0; printf '%s\n' "$sn_r4" | grep -q '^9010:' && has_9010_v4=1
+  has_9010_v6=0; printf '%s\n' "$sn_r6" | grep -q '^9010:' && has_9010_v6=1
+  for m in $marks; do
+    if [ "$has_9010_v4" -eq 1 ]; then
+      ip rule add pref 8930 fwmark "${m}/0x1ffff" uidrange 1073-1073 goto 9010 2>/dev/null
+      ip rule add pref 8930 fwmark "${m}/0x1ffff" uidrange 1051-1051 goto 9010 2>/dev/null
+    fi
+    if [ "$has_9010_v6" -eq 1 ]; then
+      ip -6 rule add pref 8930 fwmark "${m}/0x1ffff" uidrange 1073-1073 goto 9010 2>/dev/null
+      ip -6 rule add pref 8930 fwmark "${m}/0x1ffff" uidrange 1051-1051 goto 9010 2>/dev/null
+    fi
+  done
+  return 0
+}
+
+soft_reload_with_uplink() {
+  up_if="$1"; use_mark="${2:-0}"
+  if [ "$use_mark" -eq 1 ]; then
+    raw_http PUT "/configs?force=false" "{\"path\":\"$RUN_CFG\"}" >/dev/null
+    sync_self_bypass
+    return 0
+  fi
+  if is_valid_uplink_name "$up_if"; then
+    {
+      printf 'interface-name: "%s"\n' "$up_if"
+      grep -v '^interface-name:' "$RUN_CFG"
+    } > "$RELOAD_CFG" 2>/dev/null
+    if [ -s "$RELOAD_CFG" ]; then
+      chmod 644 "$RELOAD_CFG" 2>/dev/null
+      raw_http PUT "/configs?force=false" "{\"path\":\"$RELOAD_CFG\"}" >/dev/null
+      rm -f "$RELOAD_CFG"
+      sync_self_bypass
+      return 0
+    fi
+  fi
+  raw_http PUT "/configs?force=false" "{\"path\":\"$RUN_CFG\"}" >/dev/null
+  sync_self_bypass
+}
+
+rebind_uplink() {
+  cur_if="$1"; cur_ip="$2"; live_cfg="$3"; reason="$4"; use_mark="${5:-0}"
+  is_valid_uplink_name "$cur_if" || return 1
+  [ -n "$cur_ip" ] || return 1
+  live_mode="$(printf '%s' "$live_cfg" | sed -n 's/.*"mode":"\([^"]*\)".*/\1/p')"
+  live_if="$(printf '%s' "$live_cfg" | sed -n 's/.*"interface-name":"\([^"]*\)".*/\1/p')"
+  if [ "$live_mode" != "direct" ] && [ "$reason" = "handoff" ] &&
+    grep -qiE 'type:[[:space:]]*(hysteria2?|tuic|anytls|wireguard)' "$RUN_CFG" 2>/dev/null; then
+    soft_reload_with_uplink "$cur_if" "$use_mark"
+  fi
+  if [ "$use_mark" -eq 1 ]; then
+    if [ -n "$live_if" ]; then
+      case "$live_mode" in
+        rule|global|direct) raw_http PATCH /configs "{\"interface-name\":\"\",\"mode\":\"$live_mode\"}" >/dev/null ;;
+        *) raw_http PATCH /configs '{"interface-name":""}' >/dev/null ;;
+      esac
+    fi
+  else
+    case "$live_mode" in
+      rule|global|direct) raw_http PATCH /configs "{\"interface-name\":\"$cur_if\",\"mode\":\"$live_mode\"}" >/dev/null ;;
+      *) raw_http PATCH /configs "{\"interface-name\":\"$cur_if\"}" >/dev/null ;;
+    esac
+  fi
+  raw_http DELETE /connections "" >/dev/null
+  raw_http POST /cache/dns/flush "" >/dev/null
+  printf '%s' "${cur_if}|${cur_ip}" > "$LAST_UPLINK_FILE" 2>/dev/null
+  echo "level=info msg=\"[netwatch] $reason on $cur_if ($cur_ip) mark=$use_mark\"" >> "$LOGF"
+  return 0
+}
+
+stop_netwatch() {
+  if [ -f "$WATCH_PIDF" ]; then
+    WP=$(cat "$WATCH_PIDF" 2>/dev/null)
+    [ -n "$WP" ] && kill -TERM "$WP" 2>/dev/null
+    rm -f "$WATCH_PIDF"
+  fi
+}
+
+netwatch_loop() {
+  sleep 2
+  r4="$(ip rule show 2>/dev/null)"
+  r6="$(ip -6 rule show 2>/dev/null)"
+  prev_if="$(default_uplink_from_rules "$r4" "$r6")"
+  prev_ip="$(iface_addr_token "$prev_if")"
+  [ -n "$prev_if" ] && [ -n "$prev_ip" ] && printf '%s' "${prev_if}|${prev_ip}" > "$LAST_UPLINK_FILE" 2>/dev/null
+  prev_tether="$(tether_mode)|$(tether_ifaces_from_rules "$r4" "$r6" | tr '\n' ',')"
+  sync_tether
+  prev_probe="${prev_if}|$(standby_probe_marks_from_rules "$prev_if" "$r4" "$r6" | tr '\n' ',')"
+  sync_netprobe "$prev_if" "$r4" "$r6"
+  tick=0; offline_ticks=0; link_dropped=0
+  while is_running; do
+    sleep 1
+    tick=$((tick+1))
+    if [ $((tick % 60)) -eq 0 ]; then
+      log_size=$(wc -c < "$LOGF" 2>/dev/null | tr -d ' ')
+      case "$log_size" in ''|*[!0-9]*) log_size=0 ;; esac
+      if [ "$log_size" -gt 10485760 ]; then
+        cp -f "$LOGF" "$LOGF.old" 2>/dev/null
+        : > "$LOGF"
+      fi
+    fi
+    r4="$(ip rule show 2>/dev/null)"
+    r6=""
+    cur_if="$(default_uplink_from_rules "$r4" "")"
+    if [ -z "$cur_if" ]; then
+      r6="$(ip -6 rule show 2>/dev/null)"
+      cur_if="$(default_uplink_from_rules "$r4" "$r6")"
+    fi
+    if [ $((tick % 2)) -eq 0 ]; then
+      [ -n "$r6" ] || r6="$(ip -6 rule show 2>/dev/null)"
+      cur_tether="$(tether_mode)|$(tether_ifaces_from_rules "$r4" "$r6" | tr '\n' ',')"
+      if [ "$cur_tether" != "$prev_tether" ]; then
+        prev_tether="$cur_tether"
+        sync_tether
+      fi
+      cur_probe="${cur_if}|$(standby_probe_marks_from_rules "$cur_if" "$r4" "$r6" | tr '\n' ',')"
+      if [ "$cur_probe" != "$prev_probe" ]; then
+        prev_probe="$cur_probe"
+        sync_netprobe "$cur_if" "$r4" "$r6"
+      fi
+    fi
+    cur_ip="$(iface_addr_token "$cur_if")"
+    if [ -z "$cur_if" ] || [ -z "$cur_ip" ]; then
+      offline_ticks=$((offline_ticks+1))
+      [ "$offline_ticks" -ge 3 ] && link_dropped=1
+      continue
+    fi
+    offline_ticks=0
+    if [ "$cur_if" != "$prev_if" ] || [ "$cur_ip" != "$prev_ip" ] || [ "$link_dropped" -eq 1 ]; then
+      sleep 1
+      r4="$(ip rule show 2>/dev/null)"
+      r6="$(ip -6 rule show 2>/dev/null)"
+      cur_if="$(default_uplink_from_rules "$r4" "$r6")"
+      cur_ip="$(iface_addr_token "$cur_if")"
+      [ -n "$cur_if" ] && [ -n "$cur_ip" ] || continue
+      link_dropped=0; prev_if="$cur_if"; prev_ip="$cur_ip"
+      has_self_bypass "$r4" "$r6" || { sync_self_bypass; r4="$(ip rule show 2>/dev/null)"; r6="$(ip -6 rule show 2>/dev/null)"; }
+      sync_netprobe "$cur_if" "$r4" "$r6"
+      live_cfg="$(raw_http GET /configs "")"
+      use_mark=0
+      mark_routing_ready "$live_cfg" "$r4" "$r6" && use_mark=1
+      rebind_uplink "$cur_if" "$cur_ip" "$live_cfg" "handoff" "$use_mark"
+    elif [ $((tick % 5)) -eq 0 ]; then
+      [ -n "$r6" ] || r6="$(ip -6 rule show 2>/dev/null)"
+      has_self_bypass "$r4" "$r6" || { sync_self_bypass; r4="$(ip rule show 2>/dev/null)"; r6="$(ip -6 rule show 2>/dev/null)"; }
+      live_cfg="$(raw_http GET /configs "")"
+      if printf '%s' "$live_cfg" | grep -q '"interface-name":'; then
+        live_if="$(printf '%s' "$live_cfg" | sed -n 's/.*"interface-name":"\([^"]*\)".*/\1/p')"
+        if mark_routing_ready "$live_cfg" "$r4" "$r6"; then
+          [ -n "$live_if" ] && rebind_uplink "$cur_if" "$cur_ip" "$live_cfg" "self-heal" 1
+        elif [ "$live_if" != "$cur_if" ]; then
+          rebind_uplink "$cur_if" "$cur_ip" "$live_cfg" "self-heal" 0
+        fi
+      fi
+    fi
+  done
+  cleanup_tether
+  cleanup_ipv6
+  cleanup_rules
+  echo "level=warning msg=\"[netwatch] core exited unexpectedly; restored direct networking\"" >> "$LOGF"
+  rm -f "$WATCH_PIDF"
+}
+
+start_netwatch() {
+  stop_netwatch
+  nohup sh "$0" netwatch >/dev/null 2>&1 &
+  echo $! > "$WATCH_PIDF"
+}
+
+pin_uplink() {
+  r4="$(ip rule show 2>/dev/null)"
+  r6="$(ip -6 rule show 2>/dev/null)"
+  up_if="$(default_uplink_from_rules "$r4" "$r6")"
+  up_ip="$(iface_addr_token "$up_if")"
+  live_cfg="$(raw_http GET /configs "")"
+  live_if="$(printf '%s' "$live_cfg" | sed -n 's/.*"interface-name":"\([^"]*\)".*/\1/p')"
+  if mark_routing_ready "$live_cfg" "$r4" "$r6"; then
+    if [ -n "$live_if" ]; then
+      raw_http PATCH /configs '{"interface-name":""}' >/dev/null
+      raw_http DELETE /connections "" >/dev/null
+      raw_http POST /cache/dns/flush "" >/dev/null
+    fi
+    is_valid_uplink_name "$up_if" && [ -n "$up_ip" ] && printf '%s' "${up_if}|${up_ip}" > "$LAST_UPLINK_FILE" 2>/dev/null
+    return 0
+  fi
+  if is_valid_uplink_name "$up_if" && [ -n "$up_ip" ]; then
+    if [ "$live_if" != "$up_if" ]; then
+      raw_http PATCH /configs "{\"interface-name\":\"$up_if\"}" >/dev/null
+      raw_http DELETE /connections "" >/dev/null
+      raw_http POST /cache/dns/flush "" >/dev/null
+    fi
+    printf '%s' "${up_if}|${up_ip}" > "$LAST_UPLINK_FILE" 2>/dev/null
+  fi
+  return 0
+}
+
+wait_tun_rules() {
+  wt=0
+  while [ $wt -lt 10 ]; do
+    ip rule show 2>/dev/null | grep -q '^9010:' && return 0
+    sleep 0.1
+    wt=$((wt+1))
+  done
+  return 1
+}
+
+# ---------- lifecycle commands ----------
+
+start() {
+  if is_running; then echo "already running"; return 0; fi
+  rm -f "$PIDF" "$RUN_DIR/paused"
+  stop_netwatch
+  cleanup_tether
+  cleanup_ipv6
+  cleanup_rules
+  mkdir -p "$RUN_DIR" "$DIR/logs" "$DATA"
+
+  build_runtime_cfg "$RUN_CFG" || return 1
+  validate_runtime_cfg "$RUN_CFG" || return 1
+  refresh_runtime_vars
+
+  [ -f "$LOGF" ] && mv -f "$LOGF" "$LOGF.old"
+  cd "$DATA" || return 1
+
+  LAUNCH_CFG="$RUN_CFG"
+  init_if="$(default_uplink_iface)"
+  if is_valid_uplink_name "$init_if"; then
+    {
+      printf 'interface-name: "%s"\n' "$init_if"
+      grep -v '^interface-name:' "$RUN_CFG"
+    } > "$START_CFG" 2>/dev/null
+    if [ -s "$START_CFG" ]; then
+      chmod 644 "$START_CFG" 2>/dev/null
+      LAUNCH_CFG="$START_CFG"
+    fi
+  fi
+
+  nohup "$BIN" -d "$DATA" -f "$LAUNCH_CFG" >> "$LOGF" 2>&1 &
+  echo $! > "$PIDF"
+
+  i=0
+  while [ $i -lt 80 ]; do
+    if grep -q "RESTful API listening" "$LOGF" 2>/dev/null || { [ $((i % 4)) -eq 3 ] && raw_http GET /version "" | grep -q '"version"'; }; then
+      wait_tun_rules
+      sync_self_bypass
+      block_tun_ipv6
+      pin_uplink
+      sync_tether
+      sync_netprobe "$(default_uplink_iface)" "" ""
+      start_netwatch
+      echo "started"
+      return 0
+    fi
+    if ! kill -0 "$(cat "$PIDF" 2>/dev/null)" 2>/dev/null; then
+      cleanup_tether
+      cleanup_ipv6
+      cleanup_rules
+      echo "exit early" >&2
+      return 1
+    fi
+    sleep 0.1
+    i=$((i+1))
+  done
+  wait_tun_rules
+  sync_self_bypass
+  block_tun_ipv6
+  pin_uplink
+  sync_tether
+  sync_netprobe "$(default_uplink_iface)" "" ""
+  start_netwatch
+  echo "started"
+  return 0
+}
+
+stop() {
+  stop_netwatch
+  rm -f "$RUN_DIR/paused"
+  if [ -f "$PIDF" ]; then
+    P=$(cat "$PIDF" 2>/dev/null)
+    kill -TERM "$P" 2>/dev/null
+    i=0
+    while kill -0 "$P" 2>/dev/null && [ $i -lt 40 ]; do sleep 0.1; i=$((i+1)); done
+    kill -9 "$P" 2>/dev/null
+    rm -f "$PIDF"
+  fi
+  pkill -TERM -f "$BIN" 2>/dev/null
+  sleep 0.2
+  cleanup_tether
+  cleanup_ipv6
+  cleanup_rules
+  echo "stopped"
+}
+
+reload_cfg() {
+  CAND="$RUN_DIR/runtime.next.yaml"
+  build_runtime_cfg "$CAND" || { rm -f "$CAND"; return 1; }
+  validate_runtime_cfg "$CAND" || { rm -f "$CAND"; return 1; }
+
+  old_port="$(cfg_port "$RUN_CFG")"
+  old_sec="$(cfg_secret "$RUN_CFG")"
+  new_port="$(cfg_port "$CAND")"
+  new_sec="$(cfg_secret "$CAND")"
+
+  mv -f "$CAND" "$RUN_CFG"
+  refresh_runtime_vars
+
+  if ! is_running; then
+    echo "validated"
+    return 0
+  fi
+
+  if [ "$old_port" != "$new_port" ] || [ "$old_sec" != "$new_sec" ]; then
+    stop >/dev/null
+    sleep 0.4
+    start
+    return $?
+  fi
+
+  raw_http PUT "/configs?force=true" "{\"path\":\"$RUN_CFG\"}" >/dev/null
+  sync_self_bypass
+  sync_ipv6
+  pin_uplink
+  sync_tether
+  raw_http DELETE /connections "" >/dev/null
+  raw_http POST /cache/dns/flush "" >/dev/null
+  echo "reloaded"
+  return 0
+}
+
+pause_core() {
+  is_running || { echo "stopped"; return 1; }
+  live_cfg="$(raw_http GET /configs "")"
+  cur_mode="$(printf '%s' "$live_cfg" | sed -n 's/.*"mode":"\([^"]*\)".*/\1/p')"
+  [ -z "$cur_mode" ] && cur_mode="rule"
+  mkdir -p "$RUN_DIR" 2>/dev/null
+  printf '%s' "$cur_mode" > "$RUN_DIR/paused"
+  raw_http PATCH /configs '{"mode":"direct"}' >/dev/null
+  echo "paused"
+}
+
+resume_core() {
+  is_running || { start; return $?; }
+  prev="$(cat "$RUN_DIR/paused" 2>/dev/null | tr -d '\r\n ')"
+  rm -f "$RUN_DIR/paused"
+  case "$prev" in rule|global|direct) ;; *) prev="rule" ;; esac
+  raw_http PATCH /configs "{\"mode\":\"$prev\"}" >/dev/null
+  echo "resumed"
+}
+
+set_mode() {
+  case "$1" in
+    rule|global|direct)
+      rm -f "$RUN_DIR/paused"
+      if is_running; then
+        raw_http PATCH /configs "{\"mode\":\"$1\"}" >/dev/null
+      fi
+      echo "mode=$1"
+      ;;
+    *) echo "invalid mode: $1" >&2; return 1 ;;
+  esac
+}
+
+# Single ultra-fast status snapshot for WebUI (avoids dozens of su+curl calls).
+print_info() {
+  running=0
+  is_running && running=1
+  paused=0
+  [ "$running" -eq 1 ] && [ -f "$RUN_DIR/paused" ] && paused=1
+  mode="rule"
+  ver="$(cat "$DIR/.version" 2>/dev/null | tr -d '\r\n ')"
+  stack="mixed"
+  routing="未运行"
+  if [ "$running" -eq 1 ]; then
+    live_cfg="$(raw_http GET /configs "")"
+    m="$(printf '%s' "$live_cfg" | sed -n 's/.*"mode":"\([^"]*\)".*/\1/p')"
+    [ -n "$m" ] && mode="$m"
+    [ "$paused" -eq 1 ] && [ "$mode" != "direct" ] && { rm -f "$RUN_DIR/paused"; paused=0; }
+    st="$(printf '%s' "$live_cfg" | sed -n 's/.*"stack":"\([^"]*\)".*/\1/p')"
+    [ -n "$st" ] && stack="$st"
+    live_if="$(printf '%s' "$live_cfg" | sed -n 's/.*"interface-name":"\([^"]*\)".*/\1/p')"
+    r4="$(ip rule show 2>/dev/null)"
+    if has_self_bypass "$r4" "" && [ -z "$live_if" ]; then
+      routing="标记零延迟跟随"
+    elif [ -n "$live_if" ]; then
+      routing="显式绑定 $live_if"
+    else
+      routing="已运行"
+    fi
+  fi
+  echo "running=$running"
+  echo "paused=$paused"
+  echo "mode=$mode"
+  echo "version=$ver"
+  echo "port=$(cfg_port)"
+  echo "secret=$(cfg_secret)"
+  echo "ext_ui=$(cfg_external_ui)"
+  echo "ext_ui_name=$(cfg_external_ui_name)"
+  echo "bundled_ui=$([ -f "$DATA/ui/zashboard/index.html" ] && echo 1 || echo 0)"
+  echo "tun_dev=$TUN"
+  echo "tun_stack=$stack"
+  echo "routing=$routing"
+  echo "tether=$(tether_mode)"
+  echo "perapp_mode=$(perapp_mode)"
+  echo "perapp_count=$(grep -c '[^[:space:]]' "$PERAPP_PKGS_FILE" 2>/dev/null || echo 0)"
+  echo "auto_start=$([ -f "$DIR/auto_start" ] && echo 1 || echo 0)"
+  echo "val_err=$(head -n 1 "$VAL_LOG" 2>/dev/null | tr -d '\r')"
+  echo "has_bak=$([ -s "$CFG.bak" ] && echo 1 || echo 0)"
+}
+
+# List installed packages with UID and user/system flag (pkg|uid|is_user).
+list_apps() {
+  user_pkgs=""
+  if command -v pm >/dev/null 2>&1; then
+    user_pkgs="$(pm list packages -3 2>/dev/null | sed 's/^package://' | tr -d '\r')"
+  fi
+  if [ -r /data/system/packages.list ] && command -v awk >/dev/null 2>&1; then
+    awk -v up="$user_pkgs" '
+      BEGIN {
+        n = split(up, arr, "\n")
+        for (i = 1; i <= n; i++) if (arr[i] != "") isUser[arr[i]] = 1
+      }
+      NF >= 2 && $2 ~ /^[0-9]+$/ {
+        pkg = $1; uid = $2
+        if (pkg in seen) next
+        seen[pkg] = 1
+        u = (pkg in isUser) ? 1 : (uid >= 10000 ? 1 : 0)
+        if (up != "") u = (pkg in isUser) ? 1 : 0
+        print pkg "|" uid "|" u
+      }
+    ' /data/system/packages.list 2>/dev/null | sort
+  elif command -v pm >/dev/null 2>&1; then
+    pm list packages -U 2>/dev/null | sed 's/^package://; s/ uid:/|/' | tr -d '\r' |
+      while IFS='|' read -r pkg uid; do
+        [ -n "$pkg" ] || continue
+        u=0
+        printf '%s\n' "$user_pkgs" | grep -qx "$pkg" && u=1
+        echo "$pkg|$uid|$u"
+      done | sort
+  fi
+}
+
+print_diag() {
+  uplink="$(default_uplink_iface)"
+  rules="$(ip rule show 2>/dev/null | grep -c 'lookup 2022')"
+  routes="$(ip route show table 2022 2>/dev/null | wc -l | tr -d ' ')"
+  selfbypass="$(ip rule show 2>/dev/null | grep -q '^8920:' && echo active || echo off)"
+  foreign_tun="$(ip -o link show 2>/dev/null | cut -d: -f2 | cut -d@ -f1 | tr -d ' ' | grep -E '^(tun|utun|wg|sing)' | grep -vx 'tunl0' | grep -vx "$TUN" | tr '\n' ',' | sed 's/,$//')"
+  tifs="$(tether_ifaces | tr '\n' ',' | sed 's/,$//')"
+  ipv6blk="$(ip6tables -C OUTPUT -o "$TUN" -j REJECT --reject-with icmp6-port-unreachable 2>/dev/null && echo active || echo off)"
+  logkb="$(( $(wc -c < "$LOGF" 2>/dev/null || echo 0) / 1024 ))"
+  echo "内核版本: $(cat "$DIR/.version" 2>/dev/null || echo '-')"
+  echo "运行状态: $(is_running && ([ -f "$RUN_DIR/paused" ] && echo '已暂停' || echo '运行中') || echo '已停止')"
+  echo "配置文件: $CFG"
+  echo "控制器: 127.0.0.1:$(cfg_port) (external-ui: $(cfg_external_ui | sed 's/^$/无/'))"
+  echo "TUN 设备: $TUN"
+  echo "防回环标记: $SELF_MARK_DEC ($SELF_MARK) · pref 8920: $selfbypass"
+  echo "默认出口网卡: ${uplink:-无}"
+  echo "策略规则数 (table 2022): ${rules:-0} · 路由数: ${routes:-0}"
+  echo "分应用模式: $(perapp_mode) ($(grep -c '[^[:space:]]' "$PERAPP_PKGS_FILE" 2>/dev/null || echo 0) 个应用)"
+  echo "热点共享: $(tether_mode) · 活动共享网卡: ${tifs:-无}"
+  echo "IPv6 隧道拦截: $ipv6blk"
+  echo "其它 TUN 设备: ${foreign_tun:-无}"
+  echo "开机自启: $([ -f "$DIR/auto_start" ] && echo '开启' || echo '关闭')"
+  echo "日志大小: ${logkb} KB"
+  echo "最近校验异常: $(head -n 1 "$VAL_LOG" 2>/dev/null | sed 's/^$/正常/')"
+}
+
+case "$1" in
+  start) start ;;
+  stop) stop ;;
+  restart) stop; sleep 0.4; start ;;
+  toggle)
+    if is_running; then
+      stop
+    else
+      start
+    fi
+    ;;
+  pause) pause_core ;;
+  resume) resume_core ;;
+  reload) reload_cfg ;;
+  mode) set_mode "$2" ;;
+  check)
+    CAND="$RUN_DIR/check.yaml"
+    build_runtime_cfg "$CAND" && validate_runtime_cfg "$CAND" && { rm -f "$CAND"; echo "ok"; } || { rm -f "$CAND"; exit 1; }
+    ;;
+  status)
+    if is_running; then
+      [ -f "$RUN_DIR/paused" ] && echo "paused" || echo "running"
+    else
+      echo "stopped"
+    fi
+    ;;
+  info) print_info ;;
+  apps) list_apps ;;
+  diag) print_diag ;;
+  sync_tether) sync_tether; echo "synced" ;;
+  sync_ipv6) sync_ipv6; echo "synced" ;;
+  sync_self_bypass) sync_self_bypass; echo "synced" ;;
+  cleanup) stop_netwatch; cleanup_tether; cleanup_ipv6; cleanup_rules; echo "cleaned" ;;
+  netwatch) netwatch_loop ;;
+  *)
+    echo "usage: $0 {start|stop|restart|toggle|pause|resume|reload|mode <rule|global|direct>|check|status|info|apps|diag|sync_tether|sync_ipv6|cleanup}"
+    exit 1
+    ;;
+esac

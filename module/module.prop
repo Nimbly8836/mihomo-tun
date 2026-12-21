@@ -1,0 +1,6 @@
+id=mihomo_tun
+name=Mihomo TUN
+version=v1.0.0
+versionCode=1
+author=mihomo-tun
+description=极简 Root 级 mihomo 透明代理：零改写自写 config.yaml · 预置离线 Zashboard · 可视化分应用 · 热点共享 · action.sh 一键启停 · 零延迟切网恢复

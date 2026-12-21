@@ -1,0 +1,87 @@
+#!/system/bin/sh
+SKIPUNZIP=0
+MOD_VER=$(sed -n 's/^version=//p' "$MODPATH/module.prop" 2>/dev/null | head -n 1 | tr -d '\r')
+[ -z "$MOD_VER" ] && MOD_VER="v1.0.0"
+
+ui_print "****************************************"
+ui_print "  Mihomo TUN $MOD_VER"
+ui_print "  自写配置直通 · 离线 Zashboard · Root TUN"
+ui_print "****************************************"
+
+DIR=/data/adb/mihomo_tun
+CORE_VER=$(cat "$MODPATH/core.version" 2>/dev/null | tr -d '\r')
+[ -z "$CORE_VER" ] && CORE_VER="1.19.35"
+
+ver_lt() {
+  a=$(printf '%s' "$1" | sed 's/^v//; s/[^0-9.].*//')
+  b=$(printf '%s' "$2" | sed 's/^v//; s/[^0-9.].*//')
+  [ -z "$a" ] && return 0
+  [ -z "$b" ] && return 1
+  a1=$(printf '%s' "$a" | cut -d. -f1); a2=$(printf '%s' "$a" | cut -d. -f2); a3=$(printf '%s' "$a" | cut -d. -f3)
+  b1=$(printf '%s' "$b" | cut -d. -f1); b2=$(printf '%s' "$b" | cut -d. -f2); b3=$(printf '%s' "$b" | cut -d. -f3)
+  a1=${a1:-0}; a2=${a2:-0}; a3=${a3:-0}; b1=${b1:-0}; b2=${b2:-0}; b3=${b3:-0}
+  [ "$a1" -lt "$b1" ] && return 0; [ "$a1" -gt "$b1" ] && return 1
+  [ "$a2" -lt "$b2" ] && return 0; [ "$a2" -gt "$b2" ] && return 1
+  [ "$a3" -lt "$b3" ] && return 0
+  return 1
+}
+
+mkdir -p "$DIR/bin" "$DIR/data" "$DIR/logs" "$DIR/run"
+
+if [ -f "$MODPATH/bin/mihomo" ]; then
+  INSTALLED_VER=$(cat "$DIR/.version" 2>/dev/null | tr -d '\r\n ')
+  if [ -x "$DIR/bin/mihomo" ] && [ -n "$INSTALLED_VER" ] && ! ver_lt "$INSTALLED_VER" "$CORE_VER"; then
+    ui_print "- 保留已安装的更高/同版本内核 v$INSTALLED_VER"
+  else
+    ui_print "- 安装 mihomo 内核 v$CORE_VER"
+    cp -f "$MODPATH/bin/mihomo" "$DIR/bin/mihomo.new"
+    chmod 755 "$DIR/bin/mihomo.new"
+    mv -f "$DIR/bin/mihomo.new" "$DIR/bin/mihomo"
+    printf '%s' "$CORE_VER" > "$DIR/.version"
+  fi
+fi
+
+if [ -d "$MODPATH/geo" ]; then
+  ui_print "- 安装 geo 数据库"
+  cp -f "$MODPATH/geo/geoip.metadb" "$DIR/data/geoip.metadb" 2>/dev/null
+  cp -f "$MODPATH/geo/geosite.dat" "$DIR/data/geosite.dat" 2>/dev/null
+fi
+
+if [ -d "$MODPATH/ui/zashboard" ]; then
+  ui_print "- 安装离线 Zashboard 面板（仅作默认兜底，不覆盖你的 external-ui）"
+  rm -rf "$DIR/data/ui/zashboard"
+  mkdir -p "$DIR/data/ui/zashboard"
+  cp -af "$MODPATH/ui/zashboard/." "$DIR/data/ui/zashboard/"
+fi
+
+ui_print "- 安装控制脚本"
+cp -f "$MODPATH/ctl.sh" "$DIR/ctl.sh"
+cp -f "$MODPATH/update_core.sh" "$DIR/update_core.sh"
+cp -f "$MODPATH/config.example.yaml" "$DIR/config.example.yaml"
+chmod 755 "$DIR/ctl.sh" "$DIR/update_core.sh" "$MODPATH/action.sh" "$MODPATH/service.sh" "$MODPATH/uninstall.sh" 2>/dev/null
+
+# Never overwrite the user's config.yaml! Create from example only on brand-new install.
+if [ ! -f "$DIR/data/config.yaml" ]; then
+  if [ -f "$DIR/config.yaml" ] && [ ! -L "$DIR/config.yaml" ]; then
+    mv -f "$DIR/config.yaml" "$DIR/data/config.yaml"
+    ui_print "- 已迁移现有 config.yaml -> data/config.yaml"
+  else
+    cp -f "$MODPATH/config.example.yaml" "$DIR/data/config.yaml"
+    ui_print "- 已生成示例配置：$DIR/config.yaml（请替换为你的配置）"
+  fi
+else
+  ui_print "- 保留你的自写配置：$DIR/config.yaml"
+fi
+
+# Symlink /data/adb/mihomo_tun/config.yaml -> data/config.yaml so relative paths in
+# config.yaml (./providers, ./rules, ./ui) resolve cleanly inside -d $DIR/data.
+ln -sf "$DIR/data/config.yaml" "$DIR/config.yaml" 2>/dev/null
+
+[ -f "$DIR/tether_mode" ] || printf 'proxy\n' > "$DIR/tether_mode"
+[ -f "$DIR/perapp_mode" ] || printf 'off\n' > "$DIR/perapp_mode"
+[ -f "$DIR/perapp_packages" ] || : > "$DIR/perapp_packages"
+[ -f "$DIR/auto_start" ] || printf '1\n' > "$DIR/auto_start"
+
+ui_print "- 完成！重启手机后生效"
+ui_print "- 配置文件位置：$DIR/config.yaml"
+ui_print "- 命令行启停：su -c 'sh $DIR/ctl.sh start|stop|toggle'"

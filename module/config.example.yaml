@@ -1,0 +1,52 @@
+# Mihomo TUN 示例配置（请直接替换为你自己的完整 config.yaml）
+# 本模块不会修改或覆盖此文件；所有 dns / sniffer / rules / proxy-groups /
+# proxy-providers / rule-providers / external-ui 均 100% 原样保留。
+
+mixed-port: 7890
+allow-lan: false
+mode: rule
+log-level: info
+ipv6: true
+unified-delay: true
+tcp-concurrent: true
+find-process-mode: always
+
+external-controller: 127.0.0.1:9090
+secret: ""
+# 如需使用你自己的面板，直接修改下面配置即可；不写时默认使用模块内置离线 Zashboard
+external-ui: ui/zashboard
+external-controller-cors:
+  allow-origins:
+    - "*"
+  allow-private-network: true
+
+profile:
+  store-selected: true
+  store-fake-ip: true
+
+tun:
+  enable: true
+  stack: mixed
+  device: mihomo0
+  auto-route: true
+  auto-detect-interface: false
+  dns-hijack:
+    - any:53
+  mtu: 9000
+
+dns:
+  enable: true
+  listen: 127.0.0.1:1053
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.1/16
+  default-nameserver:
+    - 223.5.5.5
+    - 119.29.29.29
+  nameserver:
+    - https://dns.alidns.com/dns-query
+    - https://doh.pub/dns-query
+
+proxies: []
+proxy-groups: []
+rules:
+  - MATCH,DIRECT
