@@ -33,6 +33,8 @@ jobs:
 
       - name: Fetch mihomo + geo + offline FlDash
         run: bash scripts/fetch-deps.sh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Verify module layout
         run: |

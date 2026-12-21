@@ -117,6 +117,8 @@ export function App() {
         const out = await api.start()
         if (out.includes("started")) {
           toast.add({ title: "内核已启动", type: "success" })
+        } else if (out.includes("already running")) {
+          toast.add({ title: "内核已在运行", type: "info" })
         } else {
           toast.add({
             title: "启动失败",

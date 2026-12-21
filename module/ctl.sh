@@ -1646,32 +1646,52 @@ profile_update() {
       ;;
   esac
 
-  command -v curl >/dev/null 2>&1 || {
-    _msg="系统缺少 curl，无法拉取订阅"
+  _has_curl=0; command -v curl >/dev/null 2>&1 && _has_curl=1
+  _has_wget=0; command -v wget >/dev/null 2>&1 && _has_wget=1
+  if [ "$_has_curl" -eq 0 ] && [ "$_has_wget" -eq 0 ]; then
+    _msg="系统缺少 curl/wget，无法拉取订阅"
     meta_write "$_id" "$_type" "$_name" "$_url" "$_ua" "$_fmode" "$_old_upd" "$_old_uinfo" "$_intv" "$_msg"
     echo "error: $_msg" >&2
     return 1
-  }
+  fi
 
   _dl="$RUN_DIR/sub_${_id}.tmp"
   _hdr="$RUN_DIR/sub_${_id}.hdr"
   _cand="$RUN_DIR/sub_${_id}.rt.yaml"
   rm -f "$_dl" "$_hdr" "$_cand"
 
+  _fetch_url() {
+    _fu_proxy="$1"
+    if [ "$_has_curl" -eq 1 ]; then
+      if [ -n "$_fu_proxy" ]; then
+        curl -fsSL --max-time 45 -x "$_fu_proxy" -A "$_ua" -D "$_hdr" -o "$_dl" "$_url" 2>/dev/null
+      else
+        curl -fsSL --max-time 35 -A "$_ua" -D "$_hdr" -o "$_dl" "$_url" 2>/dev/null
+      fi
+    else
+      if [ -n "$_fu_proxy" ]; then
+        http_proxy="$_fu_proxy" https_proxy="$_fu_proxy" HTTP_PROXY="$_fu_proxy" HTTPS_PROXY="$_fu_proxy" \
+          wget -q -T 45 -U "$_ua" -S -O "$_dl" "$_url" 2>"$_hdr"
+      else
+        wget -q -T 35 -U "$_ua" -S -O "$_dl" "$_url" 2>"$_hdr"
+      fi
+    fi
+  }
+
   _mp="$(cfg_mixed_port)"
   _ok=0
   if [ "$_fmode" = "proxy" ]; then
-    if [ -n "$_mp" ] && is_running && curl -fsSL --max-time 45 -x "http://127.0.0.1:$_mp" -A "$_ua" -D "$_hdr" -o "$_dl" "$_url" 2>/dev/null; then
+    if [ -n "$_mp" ] && is_running && _fetch_url "http://127.0.0.1:$_mp"; then
       _ok=1
     fi
   elif [ "$_fmode" = "direct" ]; then
-    if curl -fsSL --max-time 45 -A "$_ua" -D "$_hdr" -o "$_dl" "$_url" 2>/dev/null; then
+    if _fetch_url ""; then
       _ok=1
     fi
   else
-    if curl -fsSL --max-time 35 -A "$_ua" -D "$_hdr" -o "$_dl" "$_url" 2>/dev/null; then
+    if _fetch_url ""; then
       _ok=1
-    elif [ -n "$_mp" ] && is_running && curl -fsSL --max-time 45 -x "http://127.0.0.1:$_mp" -A "$_ua" -D "$_hdr" -o "$_dl" "$_url" 2>/dev/null; then
+    elif [ -n "$_mp" ] && is_running && _fetch_url "http://127.0.0.1:$_mp"; then
       _ok=1
     fi
   fi
@@ -1721,7 +1741,7 @@ profile_update() {
   fi
   rm -f "$_cand"
 
-  _new_uinfo=$(grep -i '^subscription-userinfo:' "$_hdr" 2>/dev/null | tail -n 1 | sed 's/^[^:]*:[[:space:]]*//' | tr -d '\r\n')
+  _new_uinfo=$(grep -i '^[[:space:]]*subscription-userinfo:' "$_hdr" 2>/dev/null | tail -n 1 | sed 's/^[^:]*:[[:space:]]*//' | tr -d '\r\n')
   [ -z "$_new_uinfo" ] && _new_uinfo="$_old_uinfo"
   _now="$(date +%s 2>/dev/null || echo 0)"
 

@@ -26,7 +26,14 @@ interface KsuBridge {
     opts?: string,
     cb?: string
   ) => unknown | Promise<unknown>
-  getPackagesInfo?: (pkgsJson: string) => string | Array<{ packageName?: string; appLabel?: string }>
+  getPackagesInfo?: (
+    pkgsJson: string
+  ) => string | Array<{ packageName?: string; appLabel?: string }>
+  pm?: () => {
+    getPackagesInfo?: (
+      pkgsJson: string
+    ) => string | Array<{ packageName?: string; appLabel?: string }>
+  }
 }
 
 function getKsu(): KsuBridge | null {
@@ -69,104 +76,96 @@ async function sh(cmd: string): Promise<string> {
   if (!ksu || typeof ksu.exec !== "function") {
     throw new Error("未检测到 KernelSU/APatch 环境")
   }
-  if (ksu.exec.length >= 2) {
-    return await new Promise<string>((resolve, reject) => {
-      const cb = `__mt_cb_${++cbSeq}_${Date.now()}`
-      const w = window as unknown as Record<string, unknown>
-      let done = false
-      const timer = setTimeout(() => {
-        if (!done) {
-          done = true
-          try {
-            delete w[cb]
-          } catch {
-            // ignore
-          }
-          resolve("")
-        }
-      }, 45000)
 
-      w[cb] = (_errno: number, stdout: unknown, stderr: unknown) => {
-        if (done) return
-        done = true
-        clearTimeout(timer)
-        try {
-          delete w[cb]
-        } catch {
-          // ignore
-        }
-        const out = String(stdout ?? "").replace(/\r/g, "").replace(/\s+$/, "")
-        const err = String(stderr ?? "").replace(/\r/g, "").replace(/\s+$/, "")
-        resolve(out || err)
-      }
+  // IMPORTANT: On Android WebView @JavascriptInterface (KernelSU / SukiSU / APatch),
+  // overloaded Java methods ALWAYS report `ksu.exec.length === 0` in JS!
+  // We MUST always invoke the official 3-arg async signature `ksu.exec(cmd, "{}", cb)`
+  // (which returns full multi-line stdout/stderr via callback) instead of 1-arg `ksu.exec(cmd)`
+  // (which calls libsu ShellUtils.fastCmd and truncates multi-line stdout to only the last line).
+  return await new Promise<string>((resolve, reject) => {
+    const cb = `__mt_cb_${++cbSeq}_${Date.now()}`
+    const w = window as unknown as Record<string, unknown>
+    let done = false
 
+    const finish = (raw: unknown) => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
       try {
-        const ret = ksu.exec!(cmd, "{}", cb) as Promise<unknown> | undefined
-        if (ret && typeof ret.then === "function") {
-          ret
-            .then((r) => {
-              if (done) return
-              done = true
-              clearTimeout(timer)
-              try {
-                delete w[cb]
-              } catch {
-                // ignore
-              }
-              const obj = r as { stdout?: unknown } | string | null
-              const out =
-                typeof obj === "string"
-                  ? obj
-                  : obj && obj.stdout != null
-                    ? String(obj.stdout)
-                    : ""
-              resolve(out.replace(/\r/g, "").replace(/\s+$/, ""))
-            })
-            .catch((e) => {
-              if (!done) {
-                done = true
-                clearTimeout(timer)
-                try {
-                  delete w[cb]
-                } catch {
-                  // ignore
-                }
-                reject(e)
-              }
-            })
-        }
-      } catch (e) {
-        if (!done) {
-          done = true
-          clearTimeout(timer)
-          try {
-            delete w[cb]
-          } catch {
-            // ignore
-          }
-          reject(e)
-        }
-      }
-    })
-  }
-
-  const r = await ksu.exec(cmd)
-  let out = ""
-  if (typeof r === "string") {
-    out = r
-    const t = r.trim()
-    if (t.startsWith("{")) {
-      try {
-        const j = JSON.parse(t) as { stdout?: string }
-        if (typeof j.stdout === "string") out = j.stdout
+        delete w[cb]
       } catch {
         // ignore
       }
+      let out = ""
+      if (typeof raw === "string") {
+        out = raw
+        const t = raw.trim()
+        if (t.startsWith("{")) {
+          try {
+            const j = JSON.parse(t) as { stdout?: unknown; stderr?: unknown }
+            if (typeof j.stdout === "string") out = j.stdout
+            else if (typeof j.stderr === "string") out = j.stderr
+          } catch {
+            // keep raw string
+          }
+        }
+      } else if (raw && typeof raw === "object") {
+        const obj = raw as { stdout?: unknown; stderr?: unknown }
+        if (obj.stdout != null && String(obj.stdout).trim() !== "") {
+          out = String(obj.stdout)
+        } else if (obj.stderr != null) {
+          out = String(obj.stderr)
+        }
+      }
+      resolve(out.replace(/\r/g, "").replace(/\s+$/, ""))
     }
-  } else if (r && typeof r === "object" && "stdout" in r) {
-    out = String((r as { stdout: unknown }).stdout ?? "")
-  }
-  return out.replace(/\r/g, "").replace(/\s+$/, "")
+
+    const fail = (err: unknown) => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      try {
+        delete w[cb]
+      } catch {
+        // ignore
+      }
+      reject(err)
+    }
+
+    const timer = setTimeout(() => {
+      finish("")
+    }, 45000)
+
+    w[cb] = (_errno: number, stdout: unknown, stderr: unknown) => {
+      const outStr = String(stdout ?? "").replace(/\r/g, "").replace(/\s+$/, "")
+      const errStr = String(stderr ?? "").replace(/\r/g, "").replace(/\s+$/, "")
+      finish(outStr || errStr)
+    }
+
+    try {
+      const ret = ksu.exec!(cmd, "{}", cb)
+      if (ret && typeof (ret as Promise<unknown>).then === "function") {
+        ;(ret as Promise<unknown>).then(finish).catch(fail)
+      } else if (typeof ret === "string") {
+        // Some legacy single-arg JS bridges ignore extra arguments and return stdout synchronously.
+        finish(ret)
+      } else if (ret && typeof ret === "object" && "stdout" in ret) {
+        finish(ret)
+      }
+    } catch (e3) {
+      // Fallback only if a non-standard bridge strictly rejects 3 arguments.
+      try {
+        const ret1 = ksu.exec!(cmd)
+        if (ret1 && typeof (ret1 as Promise<unknown>).then === "function") {
+          ;(ret1 as Promise<unknown>).then(finish).catch(fail)
+        } else {
+          finish(ret1)
+        }
+      } catch {
+        fail(e3)
+      }
+    }
+  })
 }
 
 async function writeFileChunked(path: string, text: string): Promise<void> {
@@ -884,10 +883,21 @@ export const api = {
       .filter((x): x is AppEntry => Boolean(x))
 
     const ksu = getKsu()
-    if (ksu && typeof ksu.getPackagesInfo === "function" && rows.length) {
+    if (ksu && rows.length) {
       try {
-        const infoRaw = ksu.getPackagesInfo(JSON.stringify(rows.map((r) => r.pkg)))
-        const infos = typeof infoRaw === "string" ? JSON.parse(infoRaw) : infoRaw
+        const pkgJson = JSON.stringify(rows.map((r) => r.pkg))
+        let infoRaw: unknown = null
+        if (typeof ksu.pm === "function") {
+          const pmApi = ksu.pm()
+          if (pmApi && typeof pmApi.getPackagesInfo === "function") {
+            infoRaw = pmApi.getPackagesInfo(pkgJson)
+          }
+        }
+        if (!infoRaw && typeof ksu.getPackagesInfo === "function") {
+          infoRaw = ksu.getPackagesInfo(pkgJson)
+        }
+        const infos =
+          typeof infoRaw === "string" ? JSON.parse(infoRaw) : infoRaw
         if (Array.isArray(infos)) {
           const map: Record<string, string> = {}
           for (const it of infos) {

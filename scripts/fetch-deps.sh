@@ -19,7 +19,11 @@ gh_url() {
 VERSION="${1:-}"
 if [ -z "$VERSION" ]; then
   echo "==> resolving latest mihomo release"
-  REL_JSON="$(curl -fsSL --retry 3 "https://api.github.com/repos/MetaCubeX/mihomo/releases/latest")"
+  if [ -n "${GH_TOKEN:-}" ]; then
+    REL_JSON="$(curl -fsSL --retry 3 -H "Authorization: Bearer ${GH_TOKEN}" "https://api.github.com/repos/MetaCubeX/mihomo/releases/latest")"
+  else
+    REL_JSON="$(curl -fsSL --retry 3 "https://api.github.com/repos/MetaCubeX/mihomo/releases/latest")"
+  fi
   VERSION="$(printf '%s' "$REL_JSON" | sed -n 's/.*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
 fi
 [ -n "$VERSION" ] || VERSION="v1.19.35"
