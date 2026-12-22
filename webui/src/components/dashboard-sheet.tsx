@@ -26,7 +26,7 @@ export function DashboardSheet({
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
         side="bottom"
-        className="flex h-[94dvh] flex-col gap-0 p-0"
+        className="flex !h-[94dvh] max-h-[94dvh] flex-col gap-0 p-0 pb-[env(safe-area-inset-bottom,0px)]"
       >
         <SheetHeader className="flex-row items-center justify-between gap-2 border-b px-4 py-2.5 pr-12">
           <div className="flex min-w-0 flex-col">

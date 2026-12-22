@@ -183,7 +183,7 @@ export function ProfilesTab({ hasBak, onRefreshInfo }: ProfilesTabProps) {
     setFormCustomUa("")
     setFormFetchMode("auto")
     setFormFetchNow(type === "remote")
-    setFormActivateNow(false)
+    setFormActivateNow(true)
     setFormUrlError("")
     setMetaOpen(true)
   }
@@ -772,7 +772,7 @@ export function ProfilesTab({ hasBak, onRefreshInfo }: ProfilesTabProps) {
 
       {/* Add / Edit Subscription or Local Profile Dialog */}
       <Dialog open={metaOpen} onOpenChange={setMetaOpen}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="max-h-[88dvh] overflow-y-auto sm:max-w-md">
           <DialogHeader>
             <DialogTitle>
               {editingMetaId
@@ -982,9 +982,9 @@ export function ProfilesTab({ hasBak, onRefreshInfo }: ProfilesTabProps) {
       >
         <SheetContent
           side="bottom"
-          className="flex h-[88dvh] flex-col gap-0 p-0"
+          className="flex !h-[88dvh] max-h-[88dvh] flex-col gap-0 p-0 pb-[env(safe-area-inset-bottom,0px)]"
         >
-          <SheetHeader className="border-b px-4 py-3">
+          <SheetHeader className="shrink-0 border-b px-4 py-3">
             <SheetTitle className="flex items-center gap-2 pr-8">
               <FileCode2Icon className="size-4 text-muted-foreground" />
               <span className="truncate">{editorProfile?.name}</span>
@@ -999,7 +999,7 @@ export function ProfilesTab({ hasBak, onRefreshInfo }: ProfilesTabProps) {
             </SheetDescription>
           </SheetHeader>
 
-          <div className="flex flex-1 flex-col overflow-hidden p-4">
+          <div className="flex min-h-0 flex-1 flex-col p-4">
             {yamlLoading ? (
               <Skeleton className="h-full w-full rounded-lg" />
             ) : (
@@ -1008,12 +1008,12 @@ export function ProfilesTab({ hasBak, onRefreshInfo }: ProfilesTabProps) {
                 onChange={(e) => setYamlText(e.target.value)}
                 spellCheck={false}
                 placeholder="在此粘贴或编辑 Mihomo YAML 配置…"
-                className="h-full flex-1 resize-none font-mono text-xs leading-relaxed"
+                className="h-full min-h-0 w-full flex-1 resize-none overflow-y-auto overscroll-contain font-mono text-xs leading-relaxed [field-sizing:fixed]"
               />
             )}
           </div>
 
-          <SheetFooter className="flex-row flex-wrap items-center justify-between gap-2 border-t px-4 py-3">
+          <SheetFooter className="shrink-0 flex-row flex-wrap items-center justify-between gap-2 border-t px-4 py-3">
             <div className="flex items-center gap-2">
               {hasBak && editorProfile?.id === activeId && (
                 <Button

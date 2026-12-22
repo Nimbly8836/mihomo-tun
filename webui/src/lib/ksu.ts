@@ -541,13 +541,13 @@ export const api = {
     return await sh(`sh ${DIR}/ctl.sh reload 2>&1`)
   },
 
-  async setMode(mode: ProxyMode): Promise<void> {
+  async setMode(mode: ProxyMode): Promise<string> {
     if (isPreviewMode()) {
       mockStore.mode = mode
       mockStore.paused = false
-      return
+      return `mode=${mode}`
     }
-    await sh(`sh ${DIR}/ctl.sh mode ${mode}`)
+    return await sh(`sh ${DIR}/ctl.sh mode ${mode} 2>&1`)
   },
 
   async setTether(mode: TetherMode): Promise<void> {

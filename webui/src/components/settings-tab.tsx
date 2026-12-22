@@ -590,7 +590,7 @@ export function SettingsTab({
           </div>
 
           {/* Sticky Apply Bar */}
-          <Card className="sticky bottom-20 shadow-md md:bottom-4">
+          <Card className="sticky bottom-2 shadow-md">
             <CardContent className="flex flex-wrap items-center justify-between gap-3 py-3">
               <div className="flex min-w-0 flex-col">
                 <div className="flex items-center gap-2">

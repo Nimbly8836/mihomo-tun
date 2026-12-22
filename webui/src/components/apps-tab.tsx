@@ -286,7 +286,7 @@ export function AppsTab({ initialMode, onRefreshInfo }: AppsTabProps) {
       </Card>
 
       {/* Sticky Apply Bar */}
-      <Card className="sticky bottom-20 shadow-md md:bottom-4">
+      <Card className="sticky bottom-2 shadow-md">
         <CardContent className="flex items-center justify-between gap-3 py-3">
           <div className="flex min-w-0 flex-col">
             <span className="text-sm font-medium">

@@ -19,6 +19,16 @@ if [ -x /system/bin/ip6tables ]; then
   ip6tables() { /system/bin/ip6tables "$@"; }
 fi
 
+# Android 14+ moved system CA certificates into Conscrypt APEX; export SSL_CERT_DIR
+# so Go's crypto/x509 inside mihomo can verify HTTPS proxy-providers, rule-providers, and DoH.
+if [ -z "${SSL_CERT_DIR:-}" ]; then
+  if [ -d /apex/com.android.conscrypt/cacerts ]; then
+    export SSL_CERT_DIR=/apex/com.android.conscrypt/cacerts
+  elif [ -d /system/etc/security/cacerts ]; then
+    export SSL_CERT_DIR=/system/etc/security/cacerts
+  fi
+fi
+
 DIR=/data/adb/mihomo_tun
 BIN=$DIR/bin/mihomo
 DATA=$DIR/data
@@ -956,15 +966,27 @@ raw_http() {
         curl -sS -m 3 -X "$method" "http://127.0.0.1:$port$path" 2>/dev/null
       fi
     fi
-  elif command -v nc >/dev/null 2>&1; then
+  elif [ "$method" = "GET" ] && command -v wget >/dev/null 2>&1; then
     if [ -n "$sec" ]; then
-      printf '%s %s HTTP/1.1\r\nHost: 127.0.0.1:%s\r\nAuthorization: Bearer %s\r\nContent-Type: application/json\r\nContent-Length: %s\r\nConnection: close\r\n\r\n%s' \
-        "$method" "$path" "$port" "$sec" "$blen" "$body" | nc -w 3 127.0.0.1 "$port" 2>/dev/null
+      wget -q -T 3 --header="Authorization: Bearer $sec" -O - "http://127.0.0.1:$port$path" 2>/dev/null
     else
-      printf '%s %s HTTP/1.1\r\nHost: 127.0.0.1:%s\r\nContent-Type: application/json\r\nContent-Length: %s\r\nConnection: close\r\n\r\n%s' \
-        "$method" "$path" "$port" "$blen" "$body" | nc -w 3 127.0.0.1 "$port" 2>/dev/null
+      wget -q -T 3 -O - "http://127.0.0.1:$port$path" 2>/dev/null
     fi
+  elif command -v nc >/dev/null 2>&1; then
+    # Keep stdin open briefly so toybox/BusyBox nc does not exit on EOF before reading response.
+    if [ -n "$sec" ]; then
+      _resp=$( (printf '%s %s HTTP/1.1\r\nHost: 127.0.0.1:%s\r\nAuthorization: Bearer %s\r\nContent-Type: application/json\r\nContent-Length: %s\r\nConnection: close\r\n\r\n%s' \
+        "$method" "$path" "$port" "$sec" "$blen" "$body"; sleep 0.25) | nc -w 3 127.0.0.1 "$port" 2>/dev/null )
+    else
+      _resp=$( (printf '%s %s HTTP/1.1\r\nHost: 127.0.0.1:%s\r\nContent-Type: application/json\r\nContent-Length: %s\r\nConnection: close\r\n\r\n%s' \
+        "$method" "$path" "$port" "$blen" "$body"; sleep 0.25) | nc -w 3 127.0.0.1 "$port" 2>/dev/null )
+    fi
+    printf '%s\n' "$_resp" | tr -d '\r' | sed '1,/^$/d'
   fi
+}
+
+extract_json_mode() {
+  printf '%s' "$1" | grep -oE '"mode"[[:space:]]*:[[:space:]]*"(rule|global|direct|Rule|Global|Direct)"' | head -n 1 | sed -n 's/.*"\([^"]*\)"$/\1/p' | tr 'A-Z' 'a-z'
 }
 
 is_valid_uplink_name() {
@@ -1091,7 +1113,7 @@ rebind_uplink() {
   cur_if="$1"; cur_ip="$2"; live_cfg="$3"; reason="$4"; use_mark="${5:-0}"
   is_valid_uplink_name "$cur_if" || return 1
   [ -n "$cur_ip" ] || return 1
-  live_mode="$(printf '%s' "$live_cfg" | sed -n 's/.*"mode":"\([^"]*\)".*/\1/p')"
+  live_mode="$(extract_json_mode "$live_cfg")"
   live_if="$(printf '%s' "$live_cfg" | sed -n 's/.*"interface-name":"\([^"]*\)".*/\1/p')"
   if [ "$live_mode" != "direct" ] && [ "$reason" = "handoff" ] &&
     grep -qiE 'type:[[:space:]]*(hysteria2?|tuic|anytls|wireguard)' "$RUN_CFG" 2>/dev/null; then
@@ -1217,17 +1239,20 @@ start_netwatch() {
 }
 
 pin_uplink() {
+  _initial="${1:-0}"
   r4="$(ip rule show 2>/dev/null)"
   r6="$(ip -6 rule show 2>/dev/null)"
   up_if="$(default_uplink_from_rules "$r4" "$r6")"
   up_ip="$(iface_addr_token "$up_if")"
   live_cfg="$(raw_http GET /configs "")"
-  live_if="$(printf '%s' "$live_cfg" | sed -n 's/.*"interface-name":"\([^"]*\)".*/\1/p')"
+  live_if="$(printf '%s' "$live_cfg" | sed -n 's/.*"interface-name":[[:space:]]*"\([^"]*\)".*/\1/p')"
   if mark_routing_ready "$live_cfg" "$r4" "$r6"; then
     if [ -n "$live_if" ]; then
       raw_http PATCH /configs '{"interface-name":""}' >/dev/null
-      raw_http DELETE /connections "" >/dev/null
-      raw_http POST /cache/dns/flush "" >/dev/null
+      if [ "$_initial" -ne 1 ]; then
+        raw_http DELETE /connections "" >/dev/null
+        raw_http POST /cache/dns/flush "" >/dev/null
+      fi
     fi
     is_valid_uplink_name "$up_if" && [ -n "$up_ip" ] && printf '%s' "${up_if}|${up_ip}" > "$LAST_UPLINK_FILE" 2>/dev/null
     return 0
@@ -1235,8 +1260,10 @@ pin_uplink() {
   if is_valid_uplink_name "$up_if" && [ -n "$up_ip" ]; then
     if [ "$live_if" != "$up_if" ]; then
       raw_http PATCH /configs "{\"interface-name\":\"$up_if\"}" >/dev/null
-      raw_http DELETE /connections "" >/dev/null
-      raw_http POST /cache/dns/flush "" >/dev/null
+      if [ "$_initial" -ne 1 ]; then
+        raw_http DELETE /connections "" >/dev/null
+        raw_http POST /cache/dns/flush "" >/dev/null
+      fi
     fi
     printf '%s' "${up_if}|${up_ip}" > "$LAST_UPLINK_FILE" 2>/dev/null
   fi
@@ -1288,12 +1315,19 @@ start() {
   echo $! > "$PIDF"
 
   i=0
-  while [ $i -lt 80 ]; do
+  _sb_applied=0
+  while [ $i -lt 100 ]; do
+    # Install pref 8920 bypass the instant sing-tun installs its rules, so proxy-providers
+    # and rule-providers downloading during startup NEVER loop back into TUN.
+    if [ "$_sb_applied" -eq 0 ] && ip rule show 2>/dev/null | grep -qE 'from all nop|^9010:'; then
+      sync_self_bypass
+      _sb_applied=1
+    fi
     if grep -q "RESTful API listening" "$LOGF" 2>/dev/null || { [ $((i % 4)) -eq 3 ] && raw_http GET /version "" | grep -q '"version"'; }; then
       wait_tun_rules
       sync_self_bypass
       block_tun_ipv6
-      pin_uplink
+      pin_uplink 1
       sync_tether
       sync_netprobe "$(default_uplink_iface)" "" ""
       start_netwatch
@@ -1313,7 +1347,7 @@ start() {
   wait_tun_rules
   sync_self_bypass
   block_tun_ipv6
-  pin_uplink
+  pin_uplink 1
   sync_tether
   sync_netprobe "$(default_uplink_iface)" "" ""
   start_netwatch
@@ -1379,7 +1413,7 @@ reload_cfg() {
 pause_core() {
   is_running || { echo "stopped"; return 1; }
   live_cfg="$(raw_http GET /configs "")"
-  cur_mode="$(printf '%s' "$live_cfg" | sed -n 's/.*"mode":"\([^"]*\)".*/\1/p')"
+  cur_mode="$(extract_json_mode "$live_cfg")"
   [ -z "$cur_mode" ] && cur_mode="rule"
   mkdir -p "$RUN_DIR" 2>/dev/null
   printf '%s' "$cur_mode" > "$RUN_DIR/paused"
@@ -1402,6 +1436,15 @@ set_mode() {
       rm -f "$RUN_DIR/paused"
       if is_running; then
         raw_http PATCH /configs "{\"mode\":\"$1\"}" >/dev/null
+        _chk_cfg="$(raw_http GET /configs "")"
+        _chk_m="$(extract_json_mode "$_chk_cfg")"
+        if [ -n "$_chk_m" ] && [ "$_chk_m" != "$1" ]; then
+          echo "error: 控制器模式未更新 (当前仍为 $_chk_m)" >&2
+          return 1
+        elif [ -z "$_chk_m" ]; then
+          echo "error: 无法连接 mihomo 控制器 (127.0.0.1:$(cfg_port))" >&2
+          return 1
+        fi
       fi
       echo "mode=$1"
       ;;
@@ -1415,18 +1458,19 @@ print_info() {
   is_running && running=1
   paused=0
   [ "$running" -eq 1 ] && [ -f "$RUN_DIR/paused" ] && paused=1
-  mode="rule"
+  mode="$(sed -n 's/^mode:[[:space:]]*//p' "$CFG" 2>/dev/null | head -n 1 | sed 's/[[:space:]]*#.*$//' | tr -d "\"'\r " | tr 'A-Z' 'a-z')"
+  case "$mode" in rule|global|direct) ;; *) mode="rule" ;; esac
   ver="$(cat "$DIR/.version" 2>/dev/null | tr -d '\r\n ')"
   stack="mixed"
   routing="未运行"
   if [ "$running" -eq 1 ]; then
     live_cfg="$(raw_http GET /configs "")"
-    m="$(printf '%s' "$live_cfg" | sed -n 's/.*"mode":"\([^"]*\)".*/\1/p')"
+    m="$(extract_json_mode "$live_cfg")"
     [ -n "$m" ] && mode="$m"
     [ "$paused" -eq 1 ] && [ "$mode" != "direct" ] && { rm -f "$RUN_DIR/paused"; paused=0; }
-    st="$(printf '%s' "$live_cfg" | sed -n 's/.*"stack":"\([^"]*\)".*/\1/p')"
+    st="$(printf '%s' "$live_cfg" | sed -n 's/.*"stack":[[:space:]]*"\([^"]*\)".*/\1/p')"
     [ -n "$st" ] && stack="$st"
-    live_if="$(printf '%s' "$live_cfg" | sed -n 's/.*"interface-name":"\([^"]*\)".*/\1/p')"
+    live_if="$(printf '%s' "$live_cfg" | sed -n 's/.*"interface-name":[[:space:]]*"\([^"]*\)".*/\1/p')"
     r4="$(ip rule show 2>/dev/null)"
     if has_self_bypass "$r4" "" && [ -z "$live_if" ]; then
       routing="标记零延迟跟随"

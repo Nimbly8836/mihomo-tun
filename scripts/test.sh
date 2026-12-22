@@ -254,6 +254,11 @@ sh -eu -c '
   SELF_MARK_DEC=16777216
   MOCK_R4_OK="$(printf "8920: from all fwmark 0x1000000/0x1000000 goto 9010\n19000: from all fwmark 0x0/0xffff lookup wlan0\n")"
   mark_routing_ready "{\"routing-mark\":16777216}" "$MOCK_R4_OK" ""
+  # extract_json_mode must ignore find-process-mode / enhanced-mode / dns-mode
+  SAMPLE_JSON="{\"mode\":\"rule\",\"find-process-mode\":\"strict\",\"enhanced-mode\":\"fake-ip\",\"dns-mode\":\"hijack\"}"
+  [ "$(extract_json_mode "$SAMPLE_JSON")" = "rule" ]
+  SAMPLE_JSON2="{\"mode\": \"Global\", \"find-process-mode\": \"always\"}"
+  [ "$(extract_json_mode "$SAMPLE_JSON2")" = "global" ]
 '
 echo "  ok: Android DNS & routing-mark safety tests passed"
 

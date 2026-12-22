@@ -199,12 +199,23 @@ export function App() {
   }
 
   const handleSetMode = async (mode: ProxyMode) => {
+    const prevMode = info.mode
     setInfo((prev) => ({ ...prev, mode, paused: false }))
     try {
-      await api.setMode(mode)
-      const label = { rule: "规则", global: "全局", direct: "直连" }[mode]
-      toast.add({ title: `已切换为${label}模式`, type: "success" })
+      const out = await api.setMode(mode)
+      if (/^error:/i.test(out)) {
+        setInfo((prev) => ({ ...prev, mode: prevMode }))
+        toast.add({
+          title: "切换模式失败",
+          description: out.replace(/^error:\s*/i, ""),
+          type: "error",
+        })
+      } else {
+        const label = { rule: "规则", global: "全局", direct: "直连" }[mode]
+        toast.add({ title: `已切换为${label}模式`, type: "success" })
+      }
     } catch {
+      setInfo((prev) => ({ ...prev, mode: prevMode }))
       toast.add({ title: "切换模式失败", type: "error" })
     } finally {
       await refreshInfo(false)
@@ -282,9 +293,9 @@ export function App() {
   return (
     <TooltipProvider>
       <Toaster>
-        <div className="flex min-h-dvh w-full flex-col bg-background text-foreground">
-          {/* Sticky Top Header */}
-          <header className="sticky top-0 z-20 w-full border-b bg-background/85 backdrop-blur-md">
+        <div className="flex h-dvh w-full flex-col overflow-hidden bg-background text-foreground">
+          {/* Top Header with Android Edge-to-Edge Safe Area */}
+          <header className="shrink-0 w-full border-b bg-background/95 pt-[env(safe-area-inset-top,0px)] backdrop-blur-md">
             <div className="mx-auto flex h-14 w-full max-w-6xl items-center justify-between gap-3 px-4 md:px-6">
               <div className="flex min-w-0 flex-col">
                 <div className="flex items-center gap-2">
@@ -341,16 +352,16 @@ export function App() {
             </div>
           </header>
 
-          {/* Main Tabbed Workspace */}
+          {/* Locked App Shell: scrollable main in the middle, non-overlapping nav at bottom (mobile) or top (desktop) */}
           <Tabs
             value={tab}
             onValueChange={(v) => setTab(String(v))}
-            className="flex w-full flex-1 flex-col gap-0"
+            className="flex min-h-0 w-full flex-1 flex-col gap-0 overflow-hidden"
           >
-            {/* Responsive Nav: Bottom dock on mobile, Top sub-bar on md+ desktop */}
-            <div className="fixed inset-x-0 bottom-0 z-20 border-t bg-background/90 backdrop-blur-md md:sticky md:top-14 md:bottom-auto md:border-t-0 md:border-b md:bg-background/80">
+            {/* Responsive Nav: in-flow bottom dock on mobile (order-2), in-flow top sub-bar on md+ desktop (md:order-1) */}
+            <nav className="order-2 shrink-0 w-full border-t bg-background/95 pb-[env(safe-area-inset-bottom,0px)] backdrop-blur-md md:order-1 md:border-t-0 md:border-b md:pb-0">
               <div className="mx-auto w-full max-w-6xl px-3 py-2 md:px-6 md:py-2">
-                <TabsList className="grid h-12 w-full grid-cols-4 bg-muted/60 p-1 md:inline-flex md:h-9 md:w-auto md:gap-1">
+                <TabsList className="grid !h-14 w-full grid-cols-4 bg-muted/60 p-1 md:inline-flex md:!h-9 md:w-auto md:gap-1">
                   <TabsTrigger
                     value="home"
                     className="flex h-full flex-col items-center justify-center gap-0.5 text-[11px] md:flex-row md:gap-1.5 md:px-3.5 md:text-sm"
@@ -381,64 +392,66 @@ export function App() {
                   </TabsTrigger>
                 </TabsList>
               </div>
-            </div>
+            </nav>
 
-            <main className="mx-auto w-full max-w-6xl flex-1 px-4 pt-4 pb-24 md:px-6 md:pt-6 md:pb-10">
-              {initialLoading ? (
-                <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-                  <div className="flex flex-col gap-4 lg:col-span-7">
-                    <Skeleton className="h-52 w-full rounded-xl" />
-                    <Skeleton className="h-56 w-full rounded-xl" />
+            <main className="order-1 min-h-0 flex-1 overflow-y-auto overscroll-y-contain md:order-2">
+              <div className="mx-auto w-full max-w-6xl px-4 py-4 md:px-6 md:py-6">
+                {initialLoading ? (
+                  <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+                    <div className="flex flex-col gap-4 lg:col-span-7">
+                      <Skeleton className="h-52 w-full rounded-xl" />
+                      <Skeleton className="h-56 w-full rounded-xl" />
+                    </div>
+                    <div className="flex flex-col gap-4 lg:col-span-5">
+                      <Skeleton className="h-56 w-full rounded-xl" />
+                      <Skeleton className="h-44 w-full rounded-xl" />
+                    </div>
                   </div>
-                  <div className="flex flex-col gap-4 lg:col-span-5">
-                    <Skeleton className="h-56 w-full rounded-xl" />
-                    <Skeleton className="h-44 w-full rounded-xl" />
-                  </div>
-                </div>
-              ) : (
-                <>
-                  <TabsContent value="home" className="mt-0 w-full">
-                    <OverviewTab
-                      info={info}
-                      busyAction={busyAction}
-                      uiPreset={uiPreset}
-                      uiCustomUrl={uiCustomUrl}
-                      onTogglePower={handleTogglePower}
-                      onTogglePause={handleTogglePause}
-                      onReload={handleReload}
-                      onRestart={handleRestart}
-                      onSetMode={handleSetMode}
-                      onSetTether={handleSetTether}
-                      onToggleAutoStart={handleToggleAutoStart}
-                      onClearValErr={handleClearValErr}
-                      onChangeUiPreset={handleChangeUiPreset}
-                      onChangeUiCustomUrl={handleChangeUiCustomUrl}
-                      onOpenExternal={handleOpenExternal}
-                      onOpenEmbed={handleOpenEmbed}
-                      onJumpToProfiles={() => setTab("profiles")}
-                    />
-                  </TabsContent>
+                ) : (
+                  <>
+                    <TabsContent value="home" className="mt-0 w-full">
+                      <OverviewTab
+                        info={info}
+                        busyAction={busyAction}
+                        uiPreset={uiPreset}
+                        uiCustomUrl={uiCustomUrl}
+                        onTogglePower={handleTogglePower}
+                        onTogglePause={handleTogglePause}
+                        onReload={handleReload}
+                        onRestart={handleRestart}
+                        onSetMode={handleSetMode}
+                        onSetTether={handleSetTether}
+                        onToggleAutoStart={handleToggleAutoStart}
+                        onClearValErr={handleClearValErr}
+                        onChangeUiPreset={handleChangeUiPreset}
+                        onChangeUiCustomUrl={handleChangeUiCustomUrl}
+                        onOpenExternal={handleOpenExternal}
+                        onOpenEmbed={handleOpenEmbed}
+                        onJumpToProfiles={() => setTab("profiles")}
+                      />
+                    </TabsContent>
 
-                  <TabsContent value="profiles" className="mt-0 w-full">
-                    <ProfilesTab
-                      hasBak={info.hasBak}
-                      onRefreshInfo={() => refreshInfo(false)}
-                    />
-                  </TabsContent>
+                    <TabsContent value="profiles" className="mt-0 w-full">
+                      <ProfilesTab
+                        hasBak={info.hasBak}
+                        onRefreshInfo={() => refreshInfo(false)}
+                      />
+                    </TabsContent>
 
-                  <TabsContent value="settings" className="mt-0 w-full">
-                    <SettingsTab
-                      initialPerAppMode={info.perappMode}
-                      perAppCount={info.perappCount}
-                      onRefreshInfo={() => refreshInfo(false)}
-                    />
-                  </TabsContent>
+                    <TabsContent value="settings" className="mt-0 w-full">
+                      <SettingsTab
+                        initialPerAppMode={info.perappMode}
+                        perAppCount={info.perappCount}
+                        onRefreshInfo={() => refreshInfo(false)}
+                      />
+                    </TabsContent>
 
-                  <TabsContent value="ops" className="mt-0 w-full">
-                    <OpsTab onRefreshInfo={() => refreshInfo(false)} />
-                  </TabsContent>
-                </>
-              )}
+                    <TabsContent value="ops" className="mt-0 w-full">
+                      <OpsTab onRefreshInfo={() => refreshInfo(false)} />
+                    </TabsContent>
+                  </>
+                )}
+              </div>
             </main>
           </Tabs>
 

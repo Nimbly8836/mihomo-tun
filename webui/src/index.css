@@ -167,6 +167,13 @@ html[data-theme-transition="shrink"]::view-transition-new(root) {
     @apply border-border outline-ring/50;
     -webkit-tap-highlight-color: transparent;
   }
+  html,
+  body,
+  #root {
+    height: 100%;
+    overflow: hidden;
+    overscroll-behavior: none;
+  }
   body {
     @apply bg-background text-foreground antialiased tabular-nums;
   }
