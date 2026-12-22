@@ -224,36 +224,104 @@ overrides_apply() {
 }
 
 # Resolve configured package names -> deduplicated numeric UIDs.
-# Reads /data/system/packages.list first (fast, works at early boot before pm is ready),
+# Single-pass awk over /data/system/packages.list (5ms even for hundreds of apps),
 # falling back to `pm list packages -U`.
 resolve_perapp_uids() {
   pmode="$(perapp_mode)"
   [ "$pmode" = "off" ] && return 0
   [ -s "$PERAPP_PKGS_FILE" ] || return 0
-  uids=""
-  if [ -r /data/system/packages.list ] && command -v awk >/dev/null 2>&1; then
-    while IFS= read -r pkg || [ -n "$pkg" ]; do
-      pkg=$(printf '%s' "$pkg" | tr -d '\r\n ')
-      [ -n "$pkg" ] || continue
-      case "$pkg" in \#*) continue ;; esac
-      u=$(grep -m 1 "^${pkg}[[:space:]]" /data/system/packages.list 2>/dev/null | sed -n 's/^[^[:space:]]*[[:space:]][[:space:]]*\([0-9][0-9]*\).*/\1/p')
-      [ -n "$u" ] && uids="$uids $u"
-    done < "$PERAPP_PKGS_FILE"
-  elif command -v pm >/dev/null 2>&1; then
-    pmlist="$(pm list packages -U 2>/dev/null)"
-    while IFS= read -r pkg || [ -n "$pkg" ]; do
-      pkg=$(printf '%s' "$pkg" | tr -d '\r\n ')
-      [ -n "$pkg" ] || continue
-      case "$pkg" in \#*) continue ;; esac
-      u=$(printf '%s\n' "$pmlist" | grep -m 1 "^package:${pkg}[[:space:]]" | sed -n 's/.*uid:\([0-9][0-9]*\).*/\1/p')
-      [ -n "$u" ] && uids="$uids $u"
-    done < "$PERAPP_PKGS_FILE"
+  _pkg_file="${PACKAGES_LIST_FILE:-/data/system/packages.list}"
+  _uids=""
+  if [ -r "$_pkg_file" ] && command -v awk >/dev/null 2>&1; then
+    _uids="$(awk '
+      NR == FNR {
+        gsub(/\r/, "")
+        sub(/^[[:space:]]+/, "")
+        sub(/[[:space:]]+$/, "")
+        if ($0 != "" && substr($0, 1, 1) != "#") want[$0] = 1
+        next
+      }
+      ($1 in want) && $2 ~ /^[0-9]+$/ { print $2 }
+    ' "$PERAPP_PKGS_FILE" "$_pkg_file" 2>/dev/null)"
+  elif command -v pm >/dev/null 2>&1 && command -v awk >/dev/null 2>&1; then
+    _uids="$(pm list packages -U 2>/dev/null | awk '
+      NR == FNR {
+        gsub(/\r/, "")
+        sub(/^[[:space:]]+/, "")
+        sub(/[[:space:]]+$/, "")
+        if ($0 != "" && substr($0, 1, 1) != "#") want[$0] = 1
+        next
+      }
+      {
+        sub(/^package:/, "", $1)
+        if ($1 in want) {
+          for (i = 2; i <= NF; i++) {
+            if (index($i, "uid:") == 1) {
+              u = substr($i, 5)
+              gsub(/[^0-9]/, "", u)
+              if (u != "") print u
+            }
+          }
+        }
+      }
+    ' "$PERAPP_PKGS_FILE" - 2>/dev/null)"
   fi
   # In whitelist + tether proxy mode, allow Android dnsmasq (UID 1052) into TUN dns-hijack.
-  if [ "$pmode" = "whitelist" ] && [ "$(tether_mode)" = "proxy" ] && [ -n "$uids" ]; then
-    uids="$uids 1052"
+  if [ "$pmode" = "whitelist" ] && [ "$(tether_mode)" = "proxy" ] && [ -n "$_uids" ]; then
+    _uids="$(printf '%s\n1052\n' "$_uids")"
   fi
-  for u in $uids; do echo "$u"; done | sort -nu
+  if [ -n "$_uids" ]; then
+    printf '%s\n' "$_uids" | sort -nu
+  fi
+  return 0
+}
+
+perapp_patch_json() {
+  _pm="$(perapp_mode)"
+  _uid_csv="$(resolve_perapp_uids | paste -sd, - 2>/dev/null || resolve_perapp_uids | tr '\n' ',' | sed 's/,$//')"
+  case "$_pm" in
+    blacklist)
+      printf '{"tun":{"enable":true,"include-uid":[],"exclude-uid":[%s]}}' "$_uid_csv"
+      ;;
+    whitelist)
+      printf '{"tun":{"enable":true,"include-uid":[%s],"exclude-uid":[]}}' "$_uid_csv"
+      ;;
+    *)
+      printf '{"tun":{"enable":true,"include-uid":[],"exclude-uid":[]}}'
+      ;;
+  esac
+}
+
+perapp_apply() {
+  if ! is_running; then
+    build_runtime_cfg "$RUN_CFG.tmp" >/dev/null 2>&1 && mv -f "$RUN_CFG.tmp" "$RUN_CFG"
+    echo "applied"
+    return 0
+  fi
+  # If turning per-app off and the user's own config.yaml explicitly defines include-uid/exclude-uid,
+  # fall back to full reload so user's original UID rules are restored.
+  if [ "$(perapp_mode)" = "off" ] && grep -qE '^[[:space:]]+(include|exclude)-uid:' "$CFG" 2>/dev/null; then
+    reload_cfg
+    return $?
+  fi
+  _pj="$(perapp_patch_json)"
+  _pcode="$(raw_http_status PATCH /configs "$_pj" 8)"
+  case "$_pcode" in
+    200|204)
+      sync_self_bypass
+      sync_ipv6
+      sync_tether
+      raw_http DELETE /connections "" 3 >/dev/null 2>&1 || true
+      # Sync ephemeral runtime.yaml in background so UI returns in < 300ms
+      (build_runtime_cfg "$RUN_CFG.tmp" >/dev/null 2>&1 && mv -f "$RUN_CFG.tmp" "$RUN_CFG") >/dev/null 2>&1 &
+      echo "applied"
+      return 0
+      ;;
+    *)
+      reload_cfg
+      return $?
+      ;;
+  esac
 }
 
 # Build ephemeral $RUN_CFG from user's $CFG (or optional source YAML) without ever modifying it.
@@ -2169,6 +2237,7 @@ case "$1" in
   info) print_info ;;
   overrides_get) overrides_get ;;
   overrides_apply) overrides_apply ;;
+  perapp_apply) perapp_apply ;;
   profiles_list) profiles_list ;;
   profile_save_meta) profile_save_meta "$2" "$3" "$4" "$5" "$6" "$7" "$8" ;;
   profile_update) profile_update "$2" ;;

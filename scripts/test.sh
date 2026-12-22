@@ -296,7 +296,31 @@ APPS_OUT2="$(PATH="$SANDBOX/mockbin:$PATH" PACKAGES_LIST_FILE="$SANDBOX/nonexist
 ')"
 printf '%s\n' "$APPS_OUT2" | grep -q '^com\.tencent\.mm|10201|1$'
 printf '%s\n' "$APPS_OUT2" | grep -q '^com\.android\.systemui|10042|0$'
-echo "  ok: list_apps multi-line pm & packages.list fallback tests passed"
+
+# Verify fast single-pass awk resolve_perapp_uids & instant PATCH JSON builder
+printf 'blacklist\n' > "$SANDBOX/perapp_mode"
+printf 'com.tencent.mm\norg.telegram.messenger\ncom.tencent.mm\n' > "$SANDBOX/perapp_packages"
+PJ_BL="$(PACKAGES_LIST_FILE="$SANDBOX/packages.list" sh -eu -c '
+  . "'"$SANDBOX"'/lib.sh"
+  perapp_patch_json
+')"
+[ "$PJ_BL" = '{"tun":{"enable":true,"include-uid":[],"exclude-uid":[10201,10203]}}' ]
+
+printf 'whitelist\n' > "$SANDBOX/perapp_mode"
+printf 'proxy\n' > "$SANDBOX/tether_mode"
+PJ_WL="$(PACKAGES_LIST_FILE="$SANDBOX/packages.list" sh -eu -c '
+  . "'"$SANDBOX"'/lib.sh"
+  perapp_patch_json
+')"
+[ "$PJ_WL" = '{"tun":{"enable":true,"include-uid":[1052,10201,10203],"exclude-uid":[]}}' ]
+
+printf 'off\n' > "$SANDBOX/perapp_mode"
+PJ_OFF="$(PACKAGES_LIST_FILE="$SANDBOX/packages.list" sh -eu -c '
+  . "'"$SANDBOX"'/lib.sh"
+  perapp_patch_json
+')"
+[ "$PJ_OFF" = '{"tun":{"enable":true,"include-uid":[],"exclude-uid":[]}}' ]
+echo "  ok: list_apps, fast single-pass UID resolver & instant perapp PATCH JSON tests passed"
 
 echo "==> 8. FlDash auto-seed, CORS fallback, BOM/CRLF, mips stack & Android toybox safety tests"
 # Guard against non-portable GNU sed \x escapes (crashes Android toybox sed -> 0-byte clean file!)

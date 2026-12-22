@@ -188,7 +188,11 @@ async function sh(cmd: string): Promise<string> {
 
 async function writeFileChunked(path: string, text: string): Promise<void> {
   const enc = b64Encode(text)
-  const chunk = 32768
+  const chunk = 24576
+  if (enc.length <= chunk) {
+    await sh(`printf '%s' '${enc}' | base64 -d > '${path}.tmp' && mv -f '${path}.tmp' '${path}'`)
+    return
+  }
   await sh(`: > '${path}.tmp'`)
   for (let i = 0; i < enc.length; i += chunk) {
     await sh(`printf '%s' '${enc.slice(i, i + chunk)}' >> '${path}.tmp'`)
@@ -1004,12 +1008,12 @@ export const api = {
       await delay(300)
       mockStore.perappMode = mode
       mockStore.selectedPkgs = new Set(pkgs)
-      return "reloaded"
+      return "applied"
     }
     await writeFileChunked(`${DIR}/perapp_mode`, `${mode}\n`)
     const list = Array.from(pkgs).sort().join("\n")
     await writeFileChunked(`${DIR}/perapp_packages`, list ? `${list}\n` : "")
-    return await sh(`sh ${DIR}/ctl.sh reload 2>&1`)
+    return await sh(`sh ${DIR}/ctl.sh perapp_apply 2>&1`)
   },
 
   // ---------- Operations ----------
