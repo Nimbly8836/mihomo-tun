@@ -20,19 +20,37 @@ import {
 
 const DIR = "/data/adb/mihomo_tun"
 
+interface KsuPackageInfo {
+  packageName?: string
+  appLabel?: string
+  uid?: number | string
+  isSystem?: boolean
+  error?: string
+}
+
 interface KsuBridge {
   exec?: (
     cmd: string,
     opts?: string,
     cb?: string
   ) => unknown | Promise<unknown>
-  getPackagesInfo?: (
-    pkgsJson: string
-  ) => string | Array<{ packageName?: string; appLabel?: string }>
+  enableEdgeToEdge?: (enable: boolean) => void
+  listPackages?: (type: string) => string | string[]
+  getPackagesInfo?: (pkgsJson: string) => string | KsuPackageInfo[]
   pm?: () => {
-    getPackagesInfo?: (
-      pkgsJson: string
-    ) => string | Array<{ packageName?: string; appLabel?: string }>
+    listPackages?: (type: string) => string | string[]
+    getPackagesInfo?: (pkgsJson: string) => string | KsuPackageInfo[]
+  }
+}
+
+export function enableNativeEdgeToEdge(): void {
+  const ksu = getKsu()
+  try {
+    if (ksu && typeof ksu.enableEdgeToEdge === "function") {
+      ksu.enableEdgeToEdge(true)
+    }
+  } catch {
+    // Ignore on managers without edge-to-edge bridge.
   }
 }
 
@@ -871,6 +889,70 @@ export const api = {
         .map((x) => x.trim())
         .filter(Boolean)
     )
+
+    // 1. Prefer KernelSU / WebUI-X native PackageManager bridge (instant, localized app labels + UIDs).
+    const ksu = getKsu()
+    if (ksu) {
+      try {
+        const pmApi = typeof ksu.pm === "function" ? ksu.pm() : null
+        const listFn =
+          pmApi && typeof pmApi.listPackages === "function"
+            ? (t: string) => pmApi.listPackages!(t)
+            : typeof ksu.listPackages === "function"
+              ? (t: string) => ksu.listPackages!(t)
+              : null
+        const infoFn =
+          pmApi && typeof pmApi.getPackagesInfo === "function"
+            ? (j: string) => pmApi.getPackagesInfo!(j)
+            : typeof ksu.getPackagesInfo === "function"
+              ? (j: string) => ksu.getPackagesInfo!(j)
+              : null
+
+        if (listFn && infoFn) {
+          const allRaw = listFn("all")
+          const pkgNames: string[] =
+            typeof allRaw === "string"
+              ? JSON.parse(allRaw || "[]")
+              : Array.isArray(allRaw)
+                ? allRaw
+                : []
+          if (pkgNames.length > 0) {
+            const seen = new Set<string>()
+            const nativeRows: AppEntry[] = []
+            // Query in batches of 120 to stay well within Android WebView bridge payload limits.
+            for (let i = 0; i < pkgNames.length; i += 120) {
+              const slice = pkgNames.slice(i, i + 120)
+              const infoRaw = infoFn(JSON.stringify(slice))
+              const infos: KsuPackageInfo[] =
+                typeof infoRaw === "string"
+                  ? JSON.parse(infoRaw || "[]")
+                  : Array.isArray(infoRaw)
+                    ? infoRaw
+                    : []
+              for (const it of infos) {
+                if (!it?.packageName || it.error || seen.has(it.packageName)) {
+                  continue
+                }
+                seen.add(it.packageName)
+                nativeRows.push({
+                  pkg: it.packageName,
+                  uid: it.uid != null ? String(it.uid) : "",
+                  isUser: it.isSystem === false,
+                  label: it.appLabel || "",
+                })
+              }
+            }
+            if (nativeRows.length > 0) {
+              return { apps: nativeRows, selected }
+            }
+          }
+        }
+      } catch {
+        // Fall through to shell ctl.sh apps fallback.
+      }
+    }
+
+    // 2. Shell fallback (fixed awk without multi-line -v + pure pm fallback).
     const listRaw = await sh(`sh ${DIR}/ctl.sh apps`)
     const rows: AppEntry[] = listRaw
       .split("\n")
@@ -882,26 +964,29 @@ export const api = {
       })
       .filter((x): x is AppEntry => Boolean(x))
 
-    const ksu = getKsu()
     if (ksu && rows.length) {
       try {
-        const pkgJson = JSON.stringify(rows.map((r) => r.pkg))
-        let infoRaw: unknown = null
-        if (typeof ksu.pm === "function") {
-          const pmApi = ksu.pm()
-          if (pmApi && typeof pmApi.getPackagesInfo === "function") {
-            infoRaw = pmApi.getPackagesInfo(pkgJson)
-          }
-        }
-        if (!infoRaw && typeof ksu.getPackagesInfo === "function") {
-          infoRaw = ksu.getPackagesInfo(pkgJson)
-        }
-        const infos =
-          typeof infoRaw === "string" ? JSON.parse(infoRaw) : infoRaw
-        if (Array.isArray(infos)) {
+        const pmApi = typeof ksu.pm === "function" ? ksu.pm() : null
+        const infoFn =
+          pmApi && typeof pmApi.getPackagesInfo === "function"
+            ? (j: string) => pmApi.getPackagesInfo!(j)
+            : typeof ksu.getPackagesInfo === "function"
+              ? (j: string) => ksu.getPackagesInfo!(j)
+              : null
+        if (infoFn) {
           const map: Record<string, string> = {}
-          for (const it of infos) {
-            if (it?.packageName && it?.appLabel) map[it.packageName] = it.appLabel
+          for (let i = 0; i < rows.length; i += 120) {
+            const slice = rows.slice(i, i + 120).map((r) => r.pkg)
+            const infoRaw = infoFn(JSON.stringify(slice))
+            const infos: KsuPackageInfo[] =
+              typeof infoRaw === "string"
+                ? JSON.parse(infoRaw || "[]")
+                : Array.isArray(infoRaw)
+                  ? infoRaw
+                  : []
+            for (const it of infos) {
+              if (it?.packageName && it?.appLabel) map[it.packageName] = it.appLabel
+            }
           }
           for (const r of rows) {
             if (map[r.pkg]) r.label = map[r.pkg]

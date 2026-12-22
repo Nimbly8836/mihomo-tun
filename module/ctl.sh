@@ -1909,32 +1909,37 @@ profile_delete() {
 }
 
 # List installed packages with UID and user/system flag (pkg|uid|is_user).
+# NOTE: Never pass raw multi-line strings to `awk -v` — BusyBox/Android awk rejects
+# literal newlines in `-v` assignments. Flatten to space-separated tokens first.
 list_apps() {
-  user_pkgs=""
+  user_pkgs_sp=""
   if command -v pm >/dev/null 2>&1; then
-    user_pkgs="$(pm list packages -3 2>/dev/null | sed 's/^package://' | tr -d '\r')"
+    user_pkgs_sp="$(pm list packages -3 2>/dev/null | sed 's/^package://' | tr '\r\n' '  ')"
   fi
-  if [ -r /data/system/packages.list ] && command -v awk >/dev/null 2>&1; then
-    awk -v up="$user_pkgs" '
+  _pkg_file="${PACKAGES_LIST_FILE:-/data/system/packages.list}"
+  if [ -r "$_pkg_file" ] && command -v awk >/dev/null 2>&1; then
+    awk -v up="$user_pkgs_sp" '
       BEGIN {
-        n = split(up, arr, "\n")
+        n = split(up, arr, /[[:space:]]+/)
         for (i = 1; i <= n; i++) if (arr[i] != "") isUser[arr[i]] = 1
+        hasList = (n > 0 && up ~ /[^[:space:]]/)
       }
       NF >= 2 && $2 ~ /^[0-9]+$/ {
         pkg = $1; uid = $2
         if (pkg in seen) next
         seen[pkg] = 1
-        u = (pkg in isUser) ? 1 : (uid >= 10000 ? 1 : 0)
-        if (up != "") u = (pkg in isUser) ? 1 : 0
+        u = hasList ? ((pkg in isUser) ? 1 : 0) : (uid >= 10000 ? 1 : 0)
         print pkg "|" uid "|" u
       }
-    ' /data/system/packages.list 2>/dev/null | sort
+    ' "$_pkg_file" 2>/dev/null | sort
   elif command -v pm >/dev/null 2>&1; then
     pm list packages -U 2>/dev/null | sed 's/^package://; s/ uid:/|/' | tr -d '\r' |
       while IFS='|' read -r pkg uid; do
         [ -n "$pkg" ] || continue
         u=0
-        printf '%s\n' "$user_pkgs" | grep -qx "$pkg" && u=1
+        case " $user_pkgs_sp " in
+          *" $pkg "*) u=1 ;;
+        esac
         echo "$pkg|$uid|$u"
       done | sort
   fi

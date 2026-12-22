@@ -982,7 +982,7 @@ export function ProfilesTab({ hasBak, onRefreshInfo }: ProfilesTabProps) {
       >
         <SheetContent
           side="bottom"
-          className="flex !h-[88dvh] max-h-[88dvh] flex-col gap-0 p-0 pb-[env(safe-area-inset-bottom,0px)]"
+          className="flex !h-[88dvh] max-h-[88dvh] flex-col gap-0 p-0 pb-[var(--app-safe-bottom)]"
         >
           <SheetHeader className="shrink-0 border-b px-4 py-3">
             <SheetTitle className="flex items-center gap-2 pr-8">
@@ -991,6 +991,11 @@ export function ProfilesTab({ hasBak, onRefreshInfo }: ProfilesTabProps) {
               {editorProfile?.id === activeId && (
                 <Badge variant="secondary" className="text-[10px]">
                   当前生效
+                </Badge>
+              )}
+              {!yamlLoading && (
+                <Badge variant="outline" className="ml-auto text-[10px]">
+                  {yamlText ? yamlText.split("\n").length : 0} 行
                 </Badge>
               )}
             </SheetTitle>
@@ -1015,6 +1020,23 @@ export function ProfilesTab({ hasBak, onRefreshInfo }: ProfilesTabProps) {
 
           <SheetFooter className="shrink-0 flex-row flex-wrap items-center justify-between gap-2 border-t px-4 py-3">
             <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={yamlLoading || !yamlText}
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(yamlText)
+                    toast.add({ title: "已复制完整配置内容", type: "success" })
+                  } catch {
+                    toast.add({ title: "复制失败", type: "error" })
+                  }
+                }}
+              >
+                <CopyIcon data-icon="inline-start" />
+                复制
+              </Button>
               {hasBak && editorProfile?.id === activeId && (
                 <Button
                   type="button"

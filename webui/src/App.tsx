@@ -27,6 +27,7 @@ import {
 } from "@/components/ui/tooltip"
 import {
   api,
+  enableNativeEdgeToEdge,
   isPreviewMode,
   lsGet,
   lsSet,
@@ -107,6 +108,7 @@ export function App() {
   }, [])
 
   React.useEffect(() => {
+    enableNativeEdgeToEdge()
     refreshInfo(false)
   }, [refreshInfo])
 
@@ -291,49 +293,52 @@ export function App() {
       : "运行中"
 
   return (
-    <TooltipProvider>
+    <TooltipProvider delay={500}>
       <Toaster>
         <div className="flex h-dvh w-full flex-col overflow-hidden bg-background text-foreground">
-          {/* Top Header with Android Edge-to-Edge Safe Area */}
-          <header className="shrink-0 w-full border-b bg-background/95 pt-[env(safe-area-inset-top,0px)] backdrop-blur-md">
+          {/* Native-Style Top App Bar (KernelSU + Android Edge-to-Edge Safe Area) */}
+          <header className="w-full shrink-0 border-b border-border/60 bg-background/90 pt-[var(--app-safe-top)] backdrop-blur-xl">
             <div className="mx-auto flex h-14 w-full max-w-6xl items-center justify-between gap-3 px-4 md:px-6">
-              <div className="flex min-w-0 flex-col">
-                <div className="flex items-center gap-2">
-                  <h1 className="truncate text-base font-semibold tracking-tight">
-                    Mihomo TUN
-                  </h1>
-                  {preview && (
-                    <Badge variant="outline" className="text-[10px]">
-                      预览模式
-                    </Badge>
-                  )}
+              <div className="flex min-w-0 items-center gap-2.5">
+                <div className="flex size-8 shrink-0 items-center justify-center rounded-xl bg-primary text-primary-foreground shadow-xs">
+                  <span className="text-xs font-bold tracking-tight">M</span>
                 </div>
-                <p className="truncate text-xs text-muted-foreground">
-                  {info.version ? `v${info.version} · ` : ""}127.0.0.1:
-                  {info.port} · {info.tunDev}
-                </p>
+                <div className="flex min-w-0 flex-col">
+                  <div className="flex items-center gap-2">
+                    <h1 className="truncate text-[15px] font-semibold tracking-tight">
+                      Mihomo TUN
+                    </h1>
+                    {preview && (
+                      <Badge variant="outline" className="text-[10px]">
+                        预览
+                      </Badge>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                    <span
+                      className={cn(
+                        "size-1.5 shrink-0 rounded-full",
+                        info.running && !info.paused
+                          ? "bg-status-ok"
+                          : info.paused
+                            ? "bg-status-warn"
+                            : "bg-muted-foreground/45"
+                      )}
+                    />
+                    <span className="truncate">
+                      {statusBadgeText}
+                      {info.version ? ` · v${info.version}` : ""}
+                    </span>
+                  </div>
+                </div>
               </div>
 
-              <div className="flex shrink-0 items-center gap-1.5">
-                <Badge variant="secondary" className="gap-1.5">
-                  <span
-                    className={cn(
-                      "size-2 rounded-full",
-                      info.running && !info.paused
-                        ? "bg-status-ok"
-                        : info.paused
-                          ? "bg-status-warn"
-                          : "bg-muted-foreground/45"
-                    )}
-                  />
-                  {statusBadgeText}
-                </Badge>
-
+              <div className="flex shrink-0 items-center gap-1">
                 <Tooltip>
                   <TooltipTrigger
                     render={
                       <Button
-                        variant="outline"
+                        variant="ghost"
                         size="icon"
                         aria-label="刷新状态"
                         onClick={() => refreshInfo(true)}
@@ -352,50 +357,57 @@ export function App() {
             </div>
           </header>
 
-          {/* Locked App Shell: scrollable main in the middle, non-overlapping nav at bottom (mobile) or top (desktop) */}
+          {/* Locked App Shell: middle scroll pane + true native mobile bottom bar / desktop top strip */}
           <Tabs
             value={tab}
             onValueChange={(v) => setTab(String(v))}
             className="flex min-h-0 w-full flex-1 flex-col gap-0 overflow-hidden"
           >
-            {/* Responsive Nav: in-flow bottom dock on mobile (order-2), in-flow top sub-bar on md+ desktop (md:order-1) */}
-            <nav className="order-2 shrink-0 w-full border-t bg-background/95 pb-[env(safe-area-inset-bottom,0px)] backdrop-blur-md md:order-1 md:border-t-0 md:border-b md:pb-0">
-              <div className="mx-auto w-full max-w-6xl px-3 py-2 md:px-6 md:py-2">
-                <TabsList className="grid !h-14 w-full grid-cols-4 bg-muted/60 p-1 md:inline-flex md:!h-9 md:w-auto md:gap-1">
+            <nav className="order-2 w-full shrink-0 border-t border-border/60 bg-background/95 pb-[var(--app-safe-bottom)] backdrop-blur-xl md:order-1 md:border-t-0 md:border-b md:pb-0">
+              <div className="mx-auto w-full max-w-6xl px-2 py-1 md:px-6 md:py-2">
+                <TabsList className="grid !h-14 w-full grid-cols-4 bg-transparent p-0 md:inline-flex md:!h-9 md:w-auto md:gap-1 md:bg-muted/60 md:p-1">
                   <TabsTrigger
                     value="home"
-                    className="flex h-full flex-col items-center justify-center gap-0.5 text-[11px] md:flex-row md:gap-1.5 md:px-3.5 md:text-sm"
+                    className="group/nav flex h-full flex-col items-center justify-center gap-0.5 rounded-xl border-0 bg-transparent text-[11px] font-medium text-muted-foreground shadow-none transition-transform active:scale-95 data-active:!border-transparent data-active:!bg-transparent data-active:text-foreground data-active:!shadow-none dark:data-active:!border-transparent dark:data-active:!bg-transparent md:flex-row md:gap-1.5 md:rounded-md md:px-3.5 md:text-sm md:data-active:!bg-background md:data-active:!shadow-xs dark:md:data-active:!bg-background"
                   >
-                    <HomeIcon className="size-4" />
+                    <span className="flex h-7 w-12 items-center justify-center rounded-full transition-colors group-data-active/nav:bg-secondary md:h-auto md:w-auto md:bg-transparent md:group-data-active/nav:bg-transparent">
+                      <HomeIcon className="size-[18px] md:size-4" />
+                    </span>
                     <span>概览</span>
                   </TabsTrigger>
                   <TabsTrigger
                     value="profiles"
-                    className="flex h-full flex-col items-center justify-center gap-0.5 text-[11px] md:flex-row md:gap-1.5 md:px-3.5 md:text-sm"
+                    className="group/nav flex h-full flex-col items-center justify-center gap-0.5 rounded-xl border-0 bg-transparent text-[11px] font-medium text-muted-foreground shadow-none transition-transform active:scale-95 data-active:!border-transparent data-active:!bg-transparent data-active:text-foreground data-active:!shadow-none dark:data-active:!border-transparent dark:data-active:!bg-transparent md:flex-row md:gap-1.5 md:rounded-md md:px-3.5 md:text-sm md:data-active:!bg-background md:data-active:!shadow-xs dark:md:data-active:!bg-background"
                   >
-                    <LayersIcon className="size-4" />
+                    <span className="flex h-7 w-12 items-center justify-center rounded-full transition-colors group-data-active/nav:bg-secondary md:h-auto md:w-auto md:bg-transparent md:group-data-active/nav:bg-transparent">
+                      <LayersIcon className="size-[18px] md:size-4" />
+                    </span>
                     <span>订阅与配置</span>
                   </TabsTrigger>
                   <TabsTrigger
                     value="settings"
-                    className="flex h-full flex-col items-center justify-center gap-0.5 text-[11px] md:flex-row md:gap-1.5 md:px-3.5 md:text-sm"
+                    className="group/nav flex h-full flex-col items-center justify-center gap-0.5 rounded-xl border-0 bg-transparent text-[11px] font-medium text-muted-foreground shadow-none transition-transform active:scale-95 data-active:!border-transparent data-active:!bg-transparent data-active:text-foreground data-active:!shadow-none dark:data-active:!border-transparent dark:data-active:!bg-transparent md:flex-row md:gap-1.5 md:rounded-md md:px-3.5 md:text-sm md:data-active:!bg-background md:data-active:!shadow-xs dark:md:data-active:!bg-background"
                   >
-                    <SettingsIcon className="size-4" />
+                    <span className="flex h-7 w-12 items-center justify-center rounded-full transition-colors group-data-active/nav:bg-secondary md:h-auto md:w-auto md:bg-transparent md:group-data-active/nav:bg-transparent">
+                      <SettingsIcon className="size-[18px] md:size-4" />
+                    </span>
                     <span>设置</span>
                   </TabsTrigger>
                   <TabsTrigger
                     value="ops"
-                    className="flex h-full flex-col items-center justify-center gap-0.5 text-[11px] md:flex-row md:gap-1.5 md:px-3.5 md:text-sm"
+                    className="group/nav flex h-full flex-col items-center justify-center gap-0.5 rounded-xl border-0 bg-transparent text-[11px] font-medium text-muted-foreground shadow-none transition-transform active:scale-95 data-active:!border-transparent data-active:!bg-transparent data-active:text-foreground data-active:!shadow-none dark:data-active:!border-transparent dark:data-active:!bg-transparent md:flex-row md:gap-1.5 md:rounded-md md:px-3.5 md:text-sm md:data-active:!bg-background md:data-active:!shadow-xs dark:md:data-active:!bg-background"
                   >
-                    <TerminalIcon className="size-4" />
+                    <span className="flex h-7 w-12 items-center justify-center rounded-full transition-colors group-data-active/nav:bg-secondary md:h-auto md:w-auto md:bg-transparent md:group-data-active/nav:bg-transparent">
+                      <TerminalIcon className="size-[18px] md:size-4" />
+                    </span>
                     <span>运维</span>
                   </TabsTrigger>
                 </TabsList>
               </div>
             </nav>
 
-            <main className="order-1 min-h-0 flex-1 overflow-y-auto overscroll-y-contain md:order-2">
-              <div className="mx-auto w-full max-w-6xl px-4 py-4 md:px-6 md:py-6">
+            <main className="order-1 min-h-0 flex-1 overflow-y-auto overscroll-y-contain [-webkit-overflow-scrolling:touch] md:order-2">
+              <div className="mx-auto w-full max-w-6xl px-3.5 py-3.5 md:px-6 md:py-6">
                 {initialLoading ? (
                   <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
                     <div className="flex flex-col gap-4 lg:col-span-7">

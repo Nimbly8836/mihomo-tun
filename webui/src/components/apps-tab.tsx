@@ -4,6 +4,7 @@ import {
   CheckIcon,
   EraserIcon,
   PackageIcon,
+  RefreshCwIcon,
   SearchIcon,
   XIcon,
 } from "lucide-react"
@@ -20,6 +21,7 @@ import {
 import { Checkbox } from "@/components/ui/checkbox"
 import {
   Empty,
+  EmptyContent,
   EmptyDescription,
   EmptyHeader,
   EmptyMedia,
@@ -46,6 +48,11 @@ interface AppsTabProps {
 
 type AppFilter = "user" | "sys" | "sel" | "all"
 
+function appMonogram(app: AppEntry): string {
+  const src = (app.label || app.pkg.split(".").pop() || app.pkg).trim()
+  return src ? Array.from(src)[0].toUpperCase() : "?"
+}
+
 export function AppsTab({ initialMode, onRefreshInfo }: AppsTabProps) {
   const [mode, setMode] = React.useState<PerAppMode>(initialMode)
   const [apps, setApps] = React.useState<AppEntry[]>([])
@@ -59,26 +66,41 @@ export function AppsTab({ initialMode, onRefreshInfo }: AppsTabProps) {
     setMode(initialMode)
   }, [initialMode])
 
-  React.useEffect(() => {
-    let cancelled = false
+  const loadAppList = React.useCallback(async (showToast = false) => {
     setLoading(true)
-    api
-      .loadApps()
-      .then((res) => {
-        if (cancelled) return
-        setApps(res.apps)
-        setSelected(res.selected)
-      })
-      .catch(() => {
-        if (!cancelled) toast.add({ title: "读取应用列表失败", type: "error" })
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false)
-      })
-    return () => {
-      cancelled = true
+    try {
+      const res = await api.loadApps()
+      setApps(res.apps)
+      setSelected(res.selected)
+      if (showToast) {
+        toast.add({
+          title:
+            res.apps.length > 0
+              ? `已加载 ${res.apps.length} 个应用`
+              : "未读取到应用列表",
+          type: res.apps.length > 0 ? "success" : "warning",
+        })
+      }
+    } catch {
+      toast.add({ title: "读取应用列表失败", type: "error" })
+    } finally {
+      setLoading(false)
     }
   }, [])
+
+  React.useEffect(() => {
+    loadAppList(false)
+  }, [loadAppList])
+
+  const counts = React.useMemo(() => {
+    let user = 0
+    let sys = 0
+    for (const a of apps) {
+      if (a.isUser) user++
+      else sys++
+    }
+    return { user, sys, sel: selected.size, all: apps.length }
+  }, [apps, selected.size])
 
   const filteredApps = React.useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -178,27 +200,39 @@ export function AppsTab({ initialMode, onRefreshInfo }: AppsTabProps) {
       <Card>
         <CardHeader className="pb-3">
           <div className="flex flex-col gap-3">
-            <InputGroup>
-              <InputGroupAddon align="inline-start">
-                <SearchIcon className="size-4 text-muted-foreground" />
-              </InputGroupAddon>
-              <InputGroupInput
-                placeholder="搜索应用名称、包名或 UID…"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-              />
-              {query && (
-                <InputGroupAddon align="inline-end">
-                  <InputGroupButton
-                    size="icon-xs"
-                    aria-label="清空搜索"
-                    onClick={() => setQuery("")}
-                  >
-                    <XIcon />
-                  </InputGroupButton>
+            <div className="flex items-center gap-2">
+              <InputGroup className="flex-1">
+                <InputGroupAddon align="inline-start">
+                  <SearchIcon className="size-4 text-muted-foreground" />
                 </InputGroupAddon>
-              )}
-            </InputGroup>
+                <InputGroupInput
+                  placeholder="搜索应用名称、包名或 UID…"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                />
+                {query && (
+                  <InputGroupAddon align="inline-end">
+                    <InputGroupButton
+                      size="icon-xs"
+                      aria-label="清空搜索"
+                      onClick={() => setQuery("")}
+                    >
+                      <XIcon />
+                    </InputGroupButton>
+                  </InputGroupAddon>
+                )}
+              </InputGroup>
+              <Button
+                variant="outline"
+                size="icon"
+                disabled={loading}
+                aria-label="刷新应用列表"
+                onClick={() => loadAppList(true)}
+                className="shrink-0"
+              >
+                <RefreshCwIcon className={cn(loading && "animate-spin")} />
+              </Button>
+            </div>
 
             <ToggleGroup
               variant="outline"
@@ -211,17 +245,17 @@ export function AppsTab({ initialMode, onRefreshInfo }: AppsTabProps) {
               }}
               className="grid w-full grid-cols-4"
             >
-              <ToggleGroupItem value="user" className="w-full text-xs">
-                用户
+              <ToggleGroupItem value="user" className="w-full px-1 text-xs">
+                用户 ({counts.user})
               </ToggleGroupItem>
-              <ToggleGroupItem value="sys" className="w-full text-xs">
-                系统
+              <ToggleGroupItem value="sys" className="w-full px-1 text-xs">
+                系统 ({counts.sys})
               </ToggleGroupItem>
-              <ToggleGroupItem value="sel" className="w-full text-xs">
-                已选 ({selected.size})
+              <ToggleGroupItem value="sel" className="w-full px-1 text-xs">
+                已选 ({counts.sel})
               </ToggleGroupItem>
-              <ToggleGroupItem value="all" className="w-full text-xs">
-                全部 ({apps.length})
+              <ToggleGroupItem value="all" className="w-full px-1 text-xs">
+                全部 ({counts.all})
               </ToggleGroupItem>
             </ToggleGroup>
           </div>
@@ -230,8 +264,8 @@ export function AppsTab({ initialMode, onRefreshInfo }: AppsTabProps) {
         <CardContent className="flex flex-col gap-2">
           {loading ? (
             <div className="flex flex-col gap-2">
-              {Array.from({ length: 5 }).map((_, i) => (
-                <Skeleton key={i} className="h-14 w-full rounded-lg" />
+              {Array.from({ length: 6 }).map((_, i) => (
+                <Skeleton key={i} className="h-14 w-full rounded-xl" />
               ))}
             </div>
           ) : filteredApps.length === 0 ? (
@@ -240,43 +274,82 @@ export function AppsTab({ initialMode, onRefreshInfo }: AppsTabProps) {
                 <EmptyMedia variant="icon">
                   <PackageIcon />
                 </EmptyMedia>
-                <EmptyTitle>未找到匹配应用</EmptyTitle>
+                <EmptyTitle>
+                  {apps.length === 0 ? "暂未读取到应用列表" : "未找到匹配应用"}
+                </EmptyTitle>
                 <EmptyDescription>
-                  请尝试更换关键词或切换上方的应用分类筛选
+                  {apps.length === 0
+                    ? "请确认已在管理器中授予 Root 权限，或点击下方按钮重试加载"
+                    : "请尝试更换关键词或切换上方的应用分类筛选"}
                 </EmptyDescription>
               </EmptyHeader>
+              <EmptyContent className="flex flex-row gap-2">
+                {apps.length === 0 ? (
+                  <Button size="sm" onClick={() => loadAppList(true)}>
+                    <RefreshCwIcon data-icon="inline-start" />
+                    重新加载
+                  </Button>
+                ) : (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      setQuery("")
+                      setFilter("all")
+                    }}
+                  >
+                    显示全部应用
+                  </Button>
+                )}
+              </EmptyContent>
             </Empty>
           ) : (
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-              {filteredApps.slice(0, 250).map((app) => {
+              {filteredApps.slice(0, 300).map((app) => {
                 const isSelected = selected.has(app.pkg)
                 return (
                   <label
                     key={app.pkg}
                     className={cn(
-                      "flex cursor-pointer items-center gap-3 rounded-lg border px-3 py-2.5 transition-colors",
+                      "flex cursor-pointer items-center gap-3 rounded-xl border px-3 py-2.5 transition-[background-color,border-color,transform] active:scale-[0.99]",
                       isSelected
-                        ? "border-primary/40 bg-accent/60"
+                        ? "border-primary/45 bg-accent/65"
                         : "bg-card hover:bg-muted/40"
                     )}
                   >
+                    <div
+                      className={cn(
+                        "flex size-9 shrink-0 items-center justify-center rounded-xl text-xs font-semibold transition-colors",
+                        isSelected
+                          ? "bg-primary text-primary-foreground"
+                          : "bg-muted text-muted-foreground"
+                      )}
+                    >
+                      {appMonogram(app)}
+                    </div>
+                    <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                      <div className="flex items-center gap-1.5">
+                        <span className="truncate text-sm font-medium">
+                          {app.label || app.pkg}
+                        </span>
+                        {!app.isUser && (
+                          <Badge
+                            variant="outline"
+                            className="shrink-0 px-1.5 py-0 text-[10px]"
+                          >
+                            系统
+                          </Badge>
+                        )}
+                      </div>
+                      <span className="truncate text-xs text-muted-foreground">
+                        {app.pkg} · UID {app.uid}
+                      </span>
+                    </div>
                     <Checkbox
                       checked={isSelected}
                       onCheckedChange={() => togglePkg(app.pkg)}
+                      className="shrink-0"
                     />
-                    <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                      <span className="truncate text-sm font-medium">
-                        {app.label || app.pkg}
-                      </span>
-                      <span className="truncate text-xs text-muted-foreground">
-                        {app.label ? `${app.pkg} · UID ${app.uid}` : `UID ${app.uid}`}
-                      </span>
-                    </div>
-                    {!app.isUser && (
-                      <Badge variant="outline" className="shrink-0 text-[10px]">
-                        系统
-                      </Badge>
-                    )}
                   </label>
                 )
               })}
@@ -286,7 +359,7 @@ export function AppsTab({ initialMode, onRefreshInfo }: AppsTabProps) {
       </Card>
 
       {/* Sticky Apply Bar */}
-      <Card className="sticky bottom-2 shadow-md">
+      <Card className="sticky bottom-2 bg-card/95 shadow-md backdrop-blur-md">
         <CardContent className="flex items-center justify-between gap-3 py-3">
           <div className="flex min-w-0 flex-col">
             <span className="text-sm font-medium">

@@ -163,6 +163,16 @@ html[data-theme-transition="shrink"]::view-transition-new(root) {
 }
 
 @layer base {
+  :root {
+    --app-safe-top: var(
+      --window-inset-top,
+      var(--safe-area-inset-top, env(safe-area-inset-top, 0px))
+    );
+    --app-safe-bottom: var(
+      --window-inset-bottom,
+      var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px))
+    );
+  }
   * {
     @apply border-border outline-ring/50;
     -webkit-tap-highlight-color: transparent;
@@ -175,7 +185,14 @@ html[data-theme-transition="shrink"]::view-transition-new(root) {
     overscroll-behavior: none;
   }
   body {
-    @apply bg-background text-foreground antialiased tabular-nums;
+    @apply bg-background text-foreground antialiased tabular-nums select-none;
+    -webkit-touch-callout: none;
+  }
+  input,
+  textarea,
+  pre,
+  code {
+    @apply select-text;
   }
   html {
     @apply font-sans;

@@ -118,72 +118,110 @@ export function OpsTab({ onRefreshInfo }: OpsTabProps) {
 
   return (
     <div className="flex flex-col gap-4">
-      {/* Core & Route Maintenance */}
-      <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2">
-            <WrenchIcon className="size-4 text-muted-foreground" />
-            <span>内核与路由维护</span>
-          </CardTitle>
-          <CardDescription>
-            支持在线校验更新 mihomo 内核（失败自动回滚）或一键清理异常残留策略路由
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="flex flex-col gap-3">
-          <div className="grid grid-cols-2 gap-2">
-            <Button
-              variant="outline"
-              disabled={updatingCore}
-              onClick={handleUpdateCore}
-            >
-              {updatingCore ? (
-                <Spinner data-icon="inline-start" />
-              ) : (
-                <DownloadCloudIcon data-icon="inline-start" />
-              )}
-              在线更新内核
-            </Button>
-
-            <AlertDialog>
-              <AlertDialogTrigger
-                render={
-                  <Button variant="destructive" disabled={cleaning} />
-                }
+      {/* Core & Route Maintenance + CLI Shortcut */}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+        <Card className="lg:col-span-7">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <WrenchIcon className="size-4 text-muted-foreground" />
+              <span>内核与路由维护</span>
+            </CardTitle>
+            <CardDescription>
+              支持在线校验更新 mihomo 内核（失败自动回滚）或一键清理异常残留策略路由
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-3">
+            <div className="grid grid-cols-2 gap-2">
+              <Button
+                variant="outline"
+                disabled={updatingCore}
+                onClick={handleUpdateCore}
               >
-                {cleaning ? (
+                {updatingCore ? (
                   <Spinner data-icon="inline-start" />
                 ) : (
-                  <Trash2Icon data-icon="inline-start" />
+                  <DownloadCloudIcon data-icon="inline-start" />
                 )}
-                清理残留路由
-              </AlertDialogTrigger>
-              <AlertDialogContent>
-                <AlertDialogHeader>
-                  <AlertDialogTitle>确认清理残留策略路由？</AlertDialogTitle>
-                  <AlertDialogDescription>
-                    将清除 table 2022 策略规则、防回环标记及热点转发链并恢复直连网络，适用于内核异常退出后的排障。
-                  </AlertDialogDescription>
-                </AlertDialogHeader>
-                <AlertDialogFooter>
-                  <AlertDialogCancel>取消</AlertDialogCancel>
-                  <AlertDialogAction
-                    variant="destructive"
-                    onClick={handleCleanupRoutes}
-                  >
-                    确认清理
-                  </AlertDialogAction>
-                </AlertDialogFooter>
-              </AlertDialogContent>
-            </AlertDialog>
-          </div>
+                在线更新内核
+              </Button>
 
-          {updateMsg && (
-            <div className="rounded-lg border bg-muted/40 px-3 py-2 font-mono text-xs text-muted-foreground">
-              {updateMsg}
+              <AlertDialog>
+                <AlertDialogTrigger
+                  render={
+                    <Button variant="destructive" disabled={cleaning} />
+                  }
+                >
+                  {cleaning ? (
+                    <Spinner data-icon="inline-start" />
+                  ) : (
+                    <Trash2Icon data-icon="inline-start" />
+                  )}
+                  清理残留路由
+                </AlertDialogTrigger>
+                <AlertDialogContent>
+                  <AlertDialogHeader>
+                    <AlertDialogTitle>确认清理残留策略路由？</AlertDialogTitle>
+                    <AlertDialogDescription>
+                      将清除 table 2022 策略规则、防回环标记及热点转发链并恢复直连网络，适用于内核异常退出后的排障。
+                    </AlertDialogDescription>
+                  </AlertDialogHeader>
+                  <AlertDialogFooter>
+                    <AlertDialogCancel>取消</AlertDialogCancel>
+                    <AlertDialogAction
+                      variant="destructive"
+                      onClick={handleCleanupRoutes}
+                    >
+                      确认清理
+                    </AlertDialogAction>
+                  </AlertDialogFooter>
+                </AlertDialogContent>
+              </AlertDialog>
             </div>
-          )}
-        </CardContent>
-      </Card>
+
+            {updateMsg && (
+              <div className="rounded-lg border bg-muted/40 px-3 py-2 font-mono text-xs text-muted-foreground">
+                {updateMsg}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+
+        <Card className="lg:col-span-5">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <TerminalIcon className="size-4 text-muted-foreground" />
+              <span>命令行快捷控制</span>
+            </CardTitle>
+            <CardDescription>
+              管理器模块「运行 / Action」按钮也可一键开关透明代理
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-2">
+            <div className="flex items-center justify-between gap-2 rounded-lg border bg-muted/35 px-3 py-2">
+              <code className="truncate font-mono text-xs text-foreground/90">
+                su -c &apos;sh /data/adb/mihomo_tun/ctl.sh toggle&apos;
+              </code>
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                aria-label="复制命令"
+                onClick={() =>
+                  copyText(
+                    "su -c 'sh /data/adb/mihomo_tun/ctl.sh toggle'",
+                    "已复制快捷命令"
+                  )
+                }
+              >
+                <CopyIcon />
+              </Button>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              子命令：start / stop / restart / toggle / pause / resume / reload
+              / profile_update_all
+            </p>
+          </CardContent>
+        </Card>
+      </div>
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         {/* Diagnostics */}

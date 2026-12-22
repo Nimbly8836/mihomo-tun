@@ -262,4 +262,40 @@ sh -eu -c '
 '
 echo "  ok: Android DNS & routing-mark safety tests passed"
 
+echo "==> 7. ctl.sh list_apps multi-line pm & packages.list test"
+mkdir -p "$SANDBOX/mockbin"
+cat > "$SANDBOX/mockbin/pm" <<'PM'
+#!/bin/sh
+if [ "$1" = "list" ] && [ "$2" = "packages" ] && [ "$3" = "-3" ]; then
+  printf 'package:com.tencent.mm\npackage:com.android.chrome\npackage:org.telegram.messenger\n'
+elif [ "$1" = "list" ] && [ "$2" = "packages" ] && [ "$3" = "-U" ]; then
+  printf 'package:com.tencent.mm uid:10201\npackage:com.android.chrome uid:10202\npackage:com.android.systemui uid:10042\npackage:org.telegram.messenger uid:10203\n'
+fi
+PM
+chmod +x "$SANDBOX/mockbin/pm"
+cat > "$SANDBOX/packages.list" <<'PKGLIST'
+com.tencent.mm 10201 0 /data/user/0/com.tencent.mm default:targetSdkVersion=34 none 0 1
+com.android.chrome 10202 0 /data/user/0/com.android.chrome default:targetSdkVersion=34 none 0 1
+com.android.systemui 10042 0 /data/user/0/com.android.systemui platform:privapp none 0 1
+org.telegram.messenger 10203 0 /data/user/0/org.telegram.messenger default:targetSdkVersion=34 none 0 1
+PKGLIST
+
+APPS_OUT="$(PATH="$SANDBOX/mockbin:$PATH" PACKAGES_LIST_FILE="$SANDBOX/packages.list" sh -eu -c '
+  . "'"$SANDBOX"'/lib.sh"
+  list_apps
+')"
+printf '%s\n' "$APPS_OUT" | grep -q '^com\.tencent\.mm|10201|1$'
+printf '%s\n' "$APPS_OUT" | grep -q '^com\.android\.chrome|10202|1$'
+printf '%s\n' "$APPS_OUT" | grep -q '^com\.android\.systemui|10042|0$'
+printf '%s\n' "$APPS_OUT" | grep -q '^org\.telegram\.messenger|10203|1$'
+
+# Also verify fallback when packages.list is absent (pm list packages -U only)
+APPS_OUT2="$(PATH="$SANDBOX/mockbin:$PATH" PACKAGES_LIST_FILE="$SANDBOX/nonexistent" sh -eu -c '
+  . "'"$SANDBOX"'/lib.sh"
+  list_apps
+')"
+printf '%s\n' "$APPS_OUT2" | grep -q '^com\.tencent\.mm|10201|1$'
+printf '%s\n' "$APPS_OUT2" | grep -q '^com\.android\.systemui|10042|0$'
+echo "  ok: list_apps multi-line pm & packages.list fallback tests passed"
+
 echo "ALL TESTS PASSED!"

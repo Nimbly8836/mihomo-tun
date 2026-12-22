@@ -22,7 +22,7 @@ export function ThemeToggleButton() {
         render={
           <Button
             ref={btnRef}
-            variant="outline"
+            variant="ghost"
             size="icon"
             type="button"
             aria-label={label}

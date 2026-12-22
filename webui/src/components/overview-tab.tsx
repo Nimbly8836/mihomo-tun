@@ -4,7 +4,6 @@ import {
   AlertTriangleIcon,
   ArrowUpRightIcon,
   ChevronRightIcon,
-  CopyIcon,
   ExternalLinkIcon,
   FileCode2Icon,
   GlobeIcon,
@@ -14,7 +13,6 @@ import {
   PowerIcon,
   RefreshCwIcon,
   RotateCcwIcon,
-  TerminalIcon,
   XIcon,
 } from "lucide-react"
 
@@ -50,7 +48,6 @@ import {
 import { Separator } from "@/components/ui/separator"
 import { Spinner } from "@/components/ui/spinner"
 import { Switch } from "@/components/ui/switch"
-import { toast } from "@/components/ui/toast"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import {
   type ProxyMode,
@@ -138,16 +135,6 @@ export function OverviewTab({
         ? `黑名单 ${info.perappCount}`
         : `白名单 ${info.perappCount}`
 
-  const copyCmd = async () => {
-    const cmd = "su -c 'sh /data/adb/mihomo_tun/ctl.sh toggle'"
-    try {
-      await navigator.clipboard.writeText(cmd)
-      toast.add({ title: "已复制快捷命令", type: "success" })
-    } catch {
-      toast.add({ title: "复制失败", type: "error" })
-    }
-  }
-
   return (
     <div className="flex w-full flex-col gap-4">
       {info.valErr && (
@@ -174,25 +161,35 @@ export function OverviewTab({
         {/* Left Primary Column */}
         <div className="flex flex-col gap-4 lg:col-span-7">
           {/* Hero Core Status & Control Card */}
-          <Card>
+          <Card
+            className={cn(
+              "transition-colors",
+              connected && "ring-1 ring-status-ok/35"
+            )}
+          >
             <CardHeader>
-              <CardTitle className="flex items-center gap-2">
-                <span
-                  className={cn(
-                    "size-2.5 shrink-0 rounded-full transition-colors",
-                    connected
-                      ? "bg-status-ok"
-                      : info.paused
-                        ? "bg-status-warn"
-                        : "bg-muted-foreground/40"
+              <CardTitle className="flex items-center gap-2.5 text-base">
+                <span className="relative flex size-3 shrink-0 items-center justify-center">
+                  {connected && (
+                    <span className="absolute inline-flex size-full animate-ping rounded-full bg-status-ok/40" />
                   )}
-                />
+                  <span
+                    className={cn(
+                      "relative size-2.5 rounded-full transition-colors",
+                      connected
+                        ? "bg-status-ok"
+                        : info.paused
+                          ? "bg-status-warn"
+                          : "bg-muted-foreground/40"
+                    )}
+                  />
+                </span>
                 <span>{statusHeadline}</span>
               </CardTitle>
               <CardDescription>
                 {info.running
                   ? `${info.routing} · ${info.tunDev} (${info.tunStack}) · ${perappSummary}`
-                  : "点击右侧按钮启动透明代理内核，或通过模块 Action 一键启停"}
+                  : "已就绪，点击右侧开关即可拉起系统级透明代理"}
               </CardDescription>
               <CardAction>
                 <Button
@@ -202,6 +199,7 @@ export function OverviewTab({
                   }
                   disabled={busy}
                   onClick={onTogglePower}
+                  className="rounded-full px-4 active:scale-95"
                 >
                   {busyAction === "power" ? (
                     <Spinner data-icon="inline-start" />
@@ -216,27 +214,27 @@ export function OverviewTab({
             <CardContent className="flex flex-col gap-3">
               {/* Compact Telemetry Strip */}
               <div className="grid grid-cols-3 gap-2">
-                <div className="flex flex-col gap-0.5 rounded-lg border bg-muted/30 px-3 py-2">
+                <div className="flex flex-col gap-0.5 rounded-xl border bg-muted/35 px-3 py-2">
                   <span className="text-[11px] text-muted-foreground">
                     TUN 接口
                   </span>
-                  <span className="truncate text-sm font-medium">
+                  <span className="truncate text-sm font-semibold">
                     {info.tunDev}
                   </span>
                 </div>
-                <div className="flex flex-col gap-0.5 rounded-lg border bg-muted/30 px-3 py-2">
+                <div className="flex flex-col gap-0.5 rounded-xl border bg-muted/35 px-3 py-2">
                   <span className="text-[11px] text-muted-foreground">
                     控制端口
                   </span>
-                  <span className="truncate text-sm font-medium">
+                  <span className="truncate text-sm font-semibold">
                     :{info.port}
                   </span>
                 </div>
-                <div className="flex flex-col gap-0.5 rounded-lg border bg-muted/30 px-3 py-2">
+                <div className="flex flex-col gap-0.5 rounded-xl border bg-muted/35 px-3 py-2">
                   <span className="text-[11px] text-muted-foreground">
                     分应用策略
                   </span>
-                  <span className="truncate text-sm font-medium">
+                  <span className="truncate text-sm font-semibold">
                     {perappSummary}
                   </span>
                 </div>
@@ -246,7 +244,7 @@ export function OverviewTab({
               <button
                 type="button"
                 onClick={onJumpToProfiles}
-                className="flex w-full items-center justify-between gap-3 rounded-lg border bg-muted/40 px-3 py-2.5 text-left transition-colors hover:bg-muted/70 focus-visible:outline-2 focus-visible:outline-ring"
+                className="flex w-full items-center justify-between gap-3 rounded-xl border bg-muted/40 px-3 py-2.5 text-left transition-[background-color,transform] hover:bg-muted/70 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-ring"
               >
                 <div className="flex min-w-0 items-center gap-2.5">
                   <div className="flex size-8 shrink-0 items-center justify-center rounded-md border bg-background text-muted-foreground">
@@ -505,38 +503,6 @@ export function OverviewTab({
                 页内打开
               </Button>
             </CardFooter>
-          </Card>
-
-          {/* Quick CLI & Action Shortcut Card */}
-          <Card>
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2">
-                <TerminalIcon className="size-4 text-muted-foreground" />
-                <span>快捷启停与命令行</span>
-              </CardTitle>
-              <CardDescription>
-                在管理器模块卡片点击「运行 / Action」可直接一键开关代理
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="flex flex-col gap-2.5">
-              <div className="flex items-center justify-between gap-2 rounded-lg border bg-muted/35 px-3 py-2">
-                <code className="truncate font-mono text-xs text-foreground/90">
-                  su -c &apos;sh /data/adb/mihomo_tun/ctl.sh toggle&apos;
-                </code>
-                <Button
-                  variant="ghost"
-                  size="icon-xs"
-                  aria-label="复制命令"
-                  onClick={copyCmd}
-                >
-                  <CopyIcon />
-                </Button>
-              </div>
-              <p className="text-xs text-muted-foreground">
-                支持子命令：start / stop / restart / toggle / pause / resume /
-                reload / profile_update_all
-              </p>
-            </CardContent>
           </Card>
         </div>
       </div>
