@@ -5,6 +5,7 @@ import {
   Grid2x2Icon,
   NetworkIcon,
   RotateCcwIcon,
+  ShieldCheckIcon,
   SlidersHorizontalIcon,
 } from "lucide-react"
 
@@ -13,6 +14,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
   Card,
+  CardAction,
   CardContent,
   CardDescription,
   CardHeader,
@@ -38,12 +40,15 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
 import { toast } from "@/components/ui/toast"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
-import { api } from "@/lib/ksu"
+import { api, hapticTap } from "@/lib/ksu"
 import {
   DEFAULT_OVERRIDES,
   type OverrideBool,
+  type OverrideDisableMixed,
+  type OverrideDnsMode,
   type OverrideFindProcess,
   type OverrideLogLevel,
+  type OverrideTunDevice,
   type OverrideTunMtu,
   type OverrideTunStack,
   type PerAppMode,
@@ -77,6 +82,9 @@ function sameOverrides(a: RuntimeOverrides, b: RuntimeOverrides): boolean {
     a.tunStack === b.tunStack &&
     a.strictRoute === b.strictRoute &&
     a.tunMtu === b.tunMtu &&
+    a.tunDevice === b.tunDevice &&
+    a.dnsMode === b.dnsMode &&
+    a.disableMixedPort === b.disableMixedPort &&
     a.allowLan === b.allowLan &&
     a.tcpConcurrent === b.tcpConcurrent &&
     a.unifiedDelay === b.unifiedDelay &&
@@ -121,33 +129,63 @@ export function SettingsTab({
   const isDirty = !sameOverrides(ov, savedOv)
 
   const handleSaveOverrides = async (target: RuntimeOverrides = ov) => {
+    hapticTap()
     setSaving(true)
+    const tid = toast.add({
+      title: "正在应用覆写设置…",
+      type: "loading",
+      timeout: 0,
+    })
     try {
       const out = await api.saveOverrides(target)
-      if (/reloaded|validated|started/.test(out)) {
+      if (/reloaded|validated|started|applied/.test(out)) {
         setSavedOv(target)
         setOv(target)
-        toast.add({
+        toast.update(tid, {
           title: "运行时覆写已保存并生效",
           description: "仅作用于临时 runtime.yaml，原始配置文件未改动",
           type: "success",
+          timeout: 2600,
         })
       } else {
-        toast.add({
+        toast.update(tid, {
           title: "保存失败（已自动回滚）",
           description: out.slice(0, 120),
           type: "error",
+          timeout: 4500,
         })
       }
-      await onRefreshInfo()
+      void onRefreshInfo()
     } catch {
-      toast.add({ title: "保存覆写设置失败", type: "error" })
+      toast.update(tid, {
+        title: "保存覆写设置失败",
+        type: "error",
+        timeout: 3500,
+      })
     } finally {
       setSaving(false)
     }
   }
 
+  const handleApplyBankingStealthPreset = () => {
+    hapticTap()
+    const next: RuntimeOverrides = {
+      ...ov,
+      tunDevice: "eth9",
+      dnsMode: "redir-host",
+      allowLan: "false",
+      disableMixedPort: "true",
+    }
+    setOv(next)
+    toast.add({
+      title: "已填入「银行防检测」预设",
+      description: "点击下方「保存并应用」即刻生效",
+      type: "info",
+    })
+  }
+
   const handleResetAll = () => {
+    hapticTap(5)
     setOv({ ...DEFAULT_OVERRIDES })
   }
 
@@ -204,6 +242,7 @@ export function SettingsTab({
         <AppsTab
           initialMode={initialPerAppMode}
           onRefreshInfo={onRefreshInfo}
+          onOpenStealthSettings={() => setSection("overrides")}
         />
       ) : loading ? (
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
@@ -212,6 +251,137 @@ export function SettingsTab({
         </div>
       ) : (
         <div className="flex flex-col gap-4">
+          {/* Card 0: Banking & Anti-Detection Stealth Card */}
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2">
+                <ShieldCheckIcon className="size-4 text-muted-foreground" />
+                <span>银行 App / 防代理检测隐匿</span>
+              </CardTitle>
+              <CardDescription>
+                针对银行 / 金融类 App 的网卡名扫描、198.18 假 IP 探测与本地端口探测进行隐匿
+              </CardDescription>
+              <CardAction>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={saving}
+                  onClick={handleApplyBankingStealthPreset}
+                >
+                  一键填入推荐
+                </Button>
+              </CardAction>
+            </CardHeader>
+            <CardContent>
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+                <Field>
+                  <div className="flex items-center justify-between gap-2">
+                    <FieldTitle id="ov-dev-label">隐匿 TUN 网卡名</FieldTitle>
+                    {ov.tunDevice !== "config" && (
+                      <Badge variant="secondary" className="text-[10px]">
+                        已覆盖
+                      </Badge>
+                    )}
+                  </div>
+                  <ToggleGroup
+                    aria-labelledby="ov-dev-label"
+                    variant="outline"
+                    spacing={0}
+                    value={[ov.tunDevice]}
+                    onValueChange={(vals) => {
+                      const next = vals[0] as OverrideTunDevice | undefined
+                      if (next) setOv((p) => ({ ...p, tunDevice: next }))
+                    }}
+                    className="grid w-full grid-cols-3"
+                  >
+                    <ToggleGroupItem value="config" className="w-full text-xs">
+                      跟随配置
+                    </ToggleGroupItem>
+                    <ToggleGroupItem value="eth9" className="w-full text-xs">
+                      eth9
+                    </ToggleGroupItem>
+                    <ToggleGroupItem value="ccmni9" className="w-full text-xs">
+                      ccmni9
+                    </ToggleGroupItem>
+                  </ToggleGroup>
+                  <FieldDescription>
+                    避开含 utun / mihomo 字样的网卡名（银行 App 重点检测项）
+                  </FieldDescription>
+                </Field>
+
+                <Field>
+                  <div className="flex items-center justify-between gap-2">
+                    <FieldTitle id="ov-dnsmode-label">DNS 增强模式</FieldTitle>
+                    {ov.dnsMode !== "config" && (
+                      <Badge variant="secondary" className="text-[10px]">
+                        已覆盖
+                      </Badge>
+                    )}
+                  </div>
+                  <ToggleGroup
+                    aria-labelledby="ov-dnsmode-label"
+                    variant="outline"
+                    spacing={0}
+                    value={[ov.dnsMode]}
+                    onValueChange={(vals) => {
+                      const next = vals[0] as OverrideDnsMode | undefined
+                      if (next) setOv((p) => ({ ...p, dnsMode: next }))
+                    }}
+                    className="grid w-full grid-cols-3"
+                  >
+                    <ToggleGroupItem value="config" className="w-full text-xs">
+                      跟随配置
+                    </ToggleGroupItem>
+                    <ToggleGroupItem
+                      value="redir-host"
+                      className="w-full text-xs"
+                    >
+                      redir-host
+                    </ToggleGroupItem>
+                    <ToggleGroupItem value="fake-ip" className="w-full text-xs">
+                      fake-ip
+                    </ToggleGroupItem>
+                  </ToggleGroup>
+                  <FieldDescription>
+                    黑名单模式下改为 redir-host，防止系统 DNS 把 198.18 假 IP 泄漏给银行 App
+                  </FieldDescription>
+                </Field>
+
+                <Field>
+                  <div className="flex items-center justify-between gap-2">
+                    <FieldTitle id="ov-nomixed-label">本地代理端口</FieldTitle>
+                    {ov.disableMixedPort !== "config" && (
+                      <Badge variant="secondary" className="text-[10px]">
+                        已覆盖
+                      </Badge>
+                    )}
+                  </div>
+                  <ToggleGroup
+                    aria-labelledby="ov-nomixed-label"
+                    variant="outline"
+                    spacing={0}
+                    value={[ov.disableMixedPort]}
+                    onValueChange={(vals) => {
+                      const next = vals[0] as OverrideDisableMixed | undefined
+                      if (next) setOv((p) => ({ ...p, disableMixedPort: next }))
+                    }}
+                    className="grid w-full grid-cols-2"
+                  >
+                    <ToggleGroupItem value="config" className="w-full text-xs">
+                      跟随配置
+                    </ToggleGroupItem>
+                    <ToggleGroupItem value="true" className="w-full text-xs">
+                      强制关闭 (0)
+                    </ToggleGroupItem>
+                  </ToggleGroup>
+                  <FieldDescription>
+                    纯 TUN 模式下可关闭 7890/7897 本地端口，防止 App 探测代理端口
+                  </FieldDescription>
+                </Field>
+              </div>
+            </CardContent>
+          </Card>
+
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             {/* Card 1: TUN & Network Overrides */}
             <Card>

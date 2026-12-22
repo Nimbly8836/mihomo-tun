@@ -8,6 +8,9 @@ export type FetchMode = "auto" | "direct" | "proxy"
 export type OverrideBool = "config" | "true" | "false"
 export type OverrideTunStack = "config" | "mixed" | "system" | "gvisor" | "mips"
 export type OverrideTunMtu = "config" | "9000" | "1500" | "1400" | "1280"
+export type OverrideTunDevice = "config" | "eth9" | "ccmni9"
+export type OverrideDnsMode = "config" | "redir-host" | "fake-ip"
+export type OverrideDisableMixed = "config" | "true"
 export type OverrideFindProcess = "config" | "strict" | "always" | "off"
 export type OverrideLogLevel =
   | "config"
@@ -22,6 +25,9 @@ export interface RuntimeOverrides {
   tunStack: OverrideTunStack
   strictRoute: OverrideBool
   tunMtu: OverrideTunMtu
+  tunDevice: OverrideTunDevice
+  dnsMode: OverrideDnsMode
+  disableMixedPort: OverrideDisableMixed
   allowLan: OverrideBool
   tcpConcurrent: OverrideBool
   unifiedDelay: OverrideBool
@@ -34,6 +40,9 @@ export const DEFAULT_OVERRIDES: RuntimeOverrides = {
   tunStack: "config",
   strictRoute: "config",
   tunMtu: "config",
+  tunDevice: "config",
+  dnsMode: "config",
+  disableMixedPort: "config",
   allowLan: "config",
   tcpConcurrent: "config",
   unifiedDelay: "config",

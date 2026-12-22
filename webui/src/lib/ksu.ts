@@ -4,8 +4,11 @@ import {
   type AppEntry,
   type FetchMode,
   type OverrideBool,
+  type OverrideDisableMixed,
+  type OverrideDnsMode,
   type OverrideFindProcess,
   type OverrideLogLevel,
+  type OverrideTunDevice,
   type OverrideTunMtu,
   type OverrideTunStack,
   type PerAppMode,
@@ -51,6 +54,16 @@ export function enableNativeEdgeToEdge(): void {
     }
   } catch {
     // Ignore on managers without edge-to-edge bridge.
+  }
+}
+
+export function hapticTap(ms = 8): void {
+  try {
+    if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+      navigator.vibrate(ms)
+    }
+  } catch {
+    // Ignore on devices without vibration permission.
   }
 }
 
@@ -844,6 +857,9 @@ export const api = {
       tunStack: (kv.tun_stack as OverrideTunStack) || "config",
       strictRoute: (kv.strict_route as OverrideBool) || "config",
       tunMtu: (kv.tun_mtu as OverrideTunMtu) || "config",
+      tunDevice: (kv.tun_device as OverrideTunDevice) || "config",
+      dnsMode: (kv.dns_mode as OverrideDnsMode) || "config",
+      disableMixedPort: (kv.disable_mixed_port as OverrideDisableMixed) || "config",
       allowLan: (kv.allow_lan as OverrideBool) || "config",
       tcpConcurrent: (kv.tcp_concurrent as OverrideBool) || "config",
       unifiedDelay: (kv.unified_delay as OverrideBool) || "config",
@@ -865,6 +881,9 @@ export const api = {
       `tun_stack=${ov.tunStack}`,
       `strict_route=${ov.strictRoute}`,
       `tun_mtu=${ov.tunMtu}`,
+      `tun_device=${ov.tunDevice}`,
+      `dns_mode=${ov.dnsMode}`,
+      `disable_mixed_port=${ov.disableMixedPort}`,
       `allow_lan=${ov.allowLan}`,
       `tcp_concurrent=${ov.tcpConcurrent}`,
       `unified_delay=${ov.unifiedDelay}`,

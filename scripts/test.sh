@@ -177,6 +177,9 @@ ipv6=false
 tun_stack=gvisor
 strict_route=false
 tun_mtu=1500
+tun_device=eth9
+dns_mode=redir-host
+disable_mixed_port=true
 allow_lan=false
 tcp_concurrent=true
 unified_delay=true
@@ -185,23 +188,28 @@ log_level=debug
 OV
 sh -eu -c '
   . "'"$SANDBOX"'/lib.sh"
-  [ "$(overrides_active_count)" = "9" ]
+  [ "$(overrides_active_count)" = "12" ]
   ipv6_disabled
   build_runtime_cfg "'"$SANDBOX"'/run/runtime.ov.yaml"
 '
 OV_OUT="$SANDBOX/run/runtime.ov.yaml"
 grep -q '^ipv6: false$' "$OV_OUT"
 ! grep -q '^ipv6: true$' "$OV_OUT"
+grep -q '^mixed-port: 0$' "$OV_OUT"
+grep -q '^port: 0$' "$OV_OUT"
+grep -q '^socks-port: 0$' "$OV_OUT"
 grep -q '^allow-lan: false$' "$OV_OUT"
 grep -q '^tcp-concurrent: true$' "$OV_OUT"
 grep -q '^unified-delay: true$' "$OV_OUT"
 grep -q '^find-process-mode: off$' "$OV_OUT"
 grep -q '^log-level: debug$' "$OV_OUT"
 grep -q '^  stack: gvisor$' "$OV_OUT"
+grep -q '^  device: eth9$' "$OV_OUT"
 grep -q '^  strict-route: false$' "$OV_OUT"
 grep -q '^  mtu: 1500$' "$OV_OUT"
+grep -q '^  enhanced-mode: redir-host$' "$OV_OUT"
 [ "$(sha256sum "$SANDBOX/data/config.yaml" | cut -d' ' -f1)" = "$OV_ORIG_SHA" ]
-echo "  ok: runtime behavior overrides tests passed"
+echo "  ok: runtime behavior & banking-stealth overrides tests passed"
 
 echo "==> 6. Android DNS hijack / fallback & routing-mark safety tests"
 rm -f "$SANDBOX/overrides.conf" "$SANDBOX/perapp_mode" "$SANDBOX/perapp_packages"

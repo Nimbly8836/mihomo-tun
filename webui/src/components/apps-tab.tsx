@@ -2,13 +2,16 @@ import * as React from "react"
 import { cn } from "cn"
 import {
   CheckIcon,
+  ChevronDownIcon,
   EraserIcon,
   PackageIcon,
   RefreshCwIcon,
   SearchIcon,
+  ShieldAlertIcon,
   XIcon,
 } from "lucide-react"
 
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
@@ -38,29 +41,97 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
 import { toast } from "@/components/ui/toast"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
-import { api } from "@/lib/ksu"
+import { api, hapticTap } from "@/lib/ksu"
 import { type AppEntry, type PerAppMode } from "@/lib/types"
 
 interface AppsTabProps {
   initialMode: PerAppMode
   onRefreshInfo: () => Promise<void>
+  onOpenStealthSettings?: () => void
 }
 
 type AppFilter = "user" | "sys" | "sel" | "all"
+
+const PAGE_SIZE = 80
 
 function appMonogram(app: AppEntry): string {
   const src = (app.label || app.pkg.split(".").pop() || app.pkg).trim()
   return src ? Array.from(src)[0].toUpperCase() : "?"
 }
 
-export function AppsTab({ initialMode, onRefreshInfo }: AppsTabProps) {
+const AppRow = React.memo(function AppRow({
+  app,
+  isSelected,
+  onToggle,
+}: {
+  app: AppEntry
+  isSelected: boolean
+  onToggle: (pkg: string) => void
+}) {
+  return (
+    <label
+      className={cn(
+        "flex cursor-pointer items-center gap-3 rounded-xl border px-3 py-2.5 transition-[background-color,border-color,transform] active:scale-[0.99]",
+        isSelected
+          ? "border-primary/45 bg-accent/65"
+          : "bg-card hover:bg-muted/40"
+      )}
+    >
+      <div
+        className={cn(
+          "flex size-9 shrink-0 items-center justify-center rounded-xl text-xs font-semibold transition-colors",
+          isSelected
+            ? "bg-primary text-primary-foreground"
+            : "bg-muted text-muted-foreground"
+        )}
+      >
+        {appMonogram(app)}
+      </div>
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <div className="flex items-center gap-1.5">
+          <span className="truncate text-sm font-medium">
+            {app.label || app.pkg}
+          </span>
+          {!app.isUser && (
+            <Badge
+              variant="outline"
+              className="shrink-0 px-1.5 py-0 text-[10px]"
+            >
+              系统
+            </Badge>
+          )}
+        </div>
+        <span className="truncate text-xs text-muted-foreground">
+          {app.pkg} · UID {app.uid}
+        </span>
+      </div>
+      <Checkbox
+        checked={isSelected}
+        onCheckedChange={() => onToggle(app.pkg)}
+        className="shrink-0"
+      />
+    </label>
+  )
+})
+
+export function AppsTab({
+  initialMode,
+  onRefreshInfo,
+  onOpenStealthSettings,
+}: AppsTabProps) {
   const [mode, setMode] = React.useState<PerAppMode>(initialMode)
   const [apps, setApps] = React.useState<AppEntry[]>([])
   const [selected, setSelected] = React.useState<Set<string>>(() => new Set())
+  // Snapshot of initially selected packages used only for stable sorting so tapping
+  // a checkbox never causes rows to jump or re-sort 300 DOM nodes.
+  const [pinnedOrder, setPinnedOrder] = React.useState<Set<string>>(
+    () => new Set()
+  )
   const [loading, setLoading] = React.useState(true)
   const [saving, setSaving] = React.useState(false)
   const [filter, setFilter] = React.useState<AppFilter>("user")
   const [query, setQuery] = React.useState("")
+  const [visibleLimit, setVisibleLimit] = React.useState(PAGE_SIZE)
 
   React.useEffect(() => {
     setMode(initialMode)
@@ -72,6 +143,8 @@ export function AppsTab({ initialMode, onRefreshInfo }: AppsTabProps) {
       const res = await api.loadApps()
       setApps(res.apps)
       setSelected(res.selected)
+      setPinnedOrder(new Set(res.selected))
+      setVisibleLimit(PAGE_SIZE)
       if (showToast) {
         toast.add({
           title:
@@ -117,42 +190,69 @@ export function AppsTab({ initialMode, onRefreshInfo }: AppsTabProps) {
         )
       })
       .sort((a, b) => {
-        const sa = selected.has(a.pkg) ? 0 : 1
-        const sb = selected.has(b.pkg) ? 0 : 1
+        const sa = pinnedOrder.has(a.pkg) ? 0 : 1
+        const sb = pinnedOrder.has(b.pkg) ? 0 : 1
         if (sa !== sb) return sa - sb
         return (a.label || a.pkg).localeCompare(b.label || b.pkg)
       })
-  }, [apps, filter, query, selected])
+  }, [apps, filter, pinnedOrder, query, selected])
 
-  const togglePkg = (pkg: string) => {
+  const togglePkg = React.useCallback((pkg: string) => {
+    hapticTap(5)
     setSelected((prev) => {
       const next = new Set(prev)
       if (next.has(pkg)) next.delete(pkg)
       else next.add(pkg)
       return next
     })
+  }, [])
+
+  const handleFilterChange = (next: AppFilter) => {
+    hapticTap(5)
+    setFilter(next)
+    setVisibleLimit(PAGE_SIZE)
+    setPinnedOrder(new Set(selected))
   }
 
   const handleSave = async () => {
+    hapticTap()
     setSaving(true)
+    const tid = toast.add({
+      title: "正在应用分应用规则…",
+      type: "loading",
+      timeout: 0,
+    })
     try {
       const out = await api.savePerApp(mode, selected)
       if (/error|fatal|failed/i.test(out)) {
-        toast.add({
+        toast.update(tid, {
           title: "保存失败",
           description: out.slice(0, 100),
           type: "error",
+          timeout: 4000,
         })
       } else {
-        toast.add({ title: "分应用规则已保存并生效", type: "success" })
+        setPinnedOrder(new Set(selected))
+        toast.update(tid, {
+          title: "分应用规则已即时生效",
+          type: "success",
+          timeout: 2400,
+        })
       }
-      await onRefreshInfo()
+      void onRefreshInfo()
     } catch {
-      toast.add({ title: "保存分应用规则失败", type: "error" })
+      toast.update(tid, {
+        title: "保存分应用规则失败",
+        type: "error",
+        timeout: 3500,
+      })
     } finally {
       setSaving(false)
     }
   }
+
+  const shownApps = filteredApps.slice(0, visibleLimit)
+  const remaining = filteredApps.length - shownApps.length
 
   return (
     <div className="flex flex-col gap-4">
@@ -160,10 +260,10 @@ export function AppsTab({ initialMode, onRefreshInfo }: AppsTabProps) {
         <CardHeader>
           <CardTitle>分应用代理模式</CardTitle>
           <CardDescription>
-            通过 TUN 层 include-uid / exclude-uid 生效，不修改你的配置文件
+            通过 TUN 层 include-uid / exclude-uid 毫秒级热更新，不修改你的配置文件
           </CardDescription>
         </CardHeader>
-        <CardContent>
+        <CardContent className="flex flex-col gap-3">
           <Field>
             <FieldTitle className="sr-only">分应用模式</FieldTitle>
             <ToggleGroup
@@ -172,7 +272,10 @@ export function AppsTab({ initialMode, onRefreshInfo }: AppsTabProps) {
               value={[mode]}
               onValueChange={(vals) => {
                 const next = vals[0] as PerAppMode | undefined
-                if (next) setMode(next)
+                if (next) {
+                  hapticTap(5)
+                  setMode(next)
+                }
               }}
               className="grid w-full grid-cols-3"
             >
@@ -194,6 +297,32 @@ export function AppsTab({ initialMode, onRefreshInfo }: AppsTabProps) {
                   : "白名单模式：仅下方勾选的应用流量进入代理"}
             </FieldDescription>
           </Field>
+
+          {mode === "blacklist" && (
+            <Alert>
+              <ShieldAlertIcon />
+              <AlertTitle>银行 App 仍提示检测到代理 / VPN？</AlertTitle>
+              <AlertDescription className="flex flex-col gap-2">
+                <span>
+                  黑名单仅绕过流量，银行 App 还会扫描含{" "}
+                  <code className="font-mono">utun/mihomo</code> 的网卡名以及系统
+                  DNS 返回的 <code className="font-mono">198.18.x.x</code>{" "}
+                  假 IP。建议同时开启「银行防检测」隐匿网卡 + redir-host。
+                </span>
+                {onOpenStealthSettings && (
+                  <div>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={onOpenStealthSettings}
+                    >
+                      去开启银行防检测
+                    </Button>
+                  </div>
+                )}
+              </AlertDescription>
+            </Alert>
+          )}
         </CardContent>
       </Card>
 
@@ -208,7 +337,10 @@ export function AppsTab({ initialMode, onRefreshInfo }: AppsTabProps) {
                 <InputGroupInput
                   placeholder="搜索应用名称、包名或 UID…"
                   value={query}
-                  onChange={(e) => setQuery(e.target.value)}
+                  onChange={(e) => {
+                    setQuery(e.target.value)
+                    setVisibleLimit(PAGE_SIZE)
+                  }}
                 />
                 {query && (
                   <InputGroupAddon align="inline-end">
@@ -241,7 +373,7 @@ export function AppsTab({ initialMode, onRefreshInfo }: AppsTabProps) {
               value={[filter]}
               onValueChange={(vals) => {
                 const next = vals[0] as AppFilter | undefined
-                if (next) setFilter(next)
+                if (next) handleFilterChange(next)
               }}
               className="grid w-full grid-cols-4"
             >
@@ -261,7 +393,7 @@ export function AppsTab({ initialMode, onRefreshInfo }: AppsTabProps) {
           </div>
         </CardHeader>
 
-        <CardContent className="flex flex-col gap-2">
+        <CardContent className="flex flex-col gap-3">
           {loading ? (
             <div className="flex flex-col gap-2">
               {Array.from({ length: 6 }).map((_, i) => (
@@ -295,7 +427,7 @@ export function AppsTab({ initialMode, onRefreshInfo }: AppsTabProps) {
                     variant="outline"
                     onClick={() => {
                       setQuery("")
-                      setFilter("all")
+                      handleFilterChange("all")
                     }}
                   >
                     显示全部应用
@@ -304,56 +436,29 @@ export function AppsTab({ initialMode, onRefreshInfo }: AppsTabProps) {
               </EmptyContent>
             </Empty>
           ) : (
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-              {filteredApps.slice(0, 300).map((app) => {
-                const isSelected = selected.has(app.pkg)
-                return (
-                  <label
+            <>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                {shownApps.map((app) => (
+                  <AppRow
                     key={app.pkg}
-                    className={cn(
-                      "flex cursor-pointer items-center gap-3 rounded-xl border px-3 py-2.5 transition-[background-color,border-color,transform] active:scale-[0.99]",
-                      isSelected
-                        ? "border-primary/45 bg-accent/65"
-                        : "bg-card hover:bg-muted/40"
-                    )}
-                  >
-                    <div
-                      className={cn(
-                        "flex size-9 shrink-0 items-center justify-center rounded-xl text-xs font-semibold transition-colors",
-                        isSelected
-                          ? "bg-primary text-primary-foreground"
-                          : "bg-muted text-muted-foreground"
-                      )}
-                    >
-                      {appMonogram(app)}
-                    </div>
-                    <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                      <div className="flex items-center gap-1.5">
-                        <span className="truncate text-sm font-medium">
-                          {app.label || app.pkg}
-                        </span>
-                        {!app.isUser && (
-                          <Badge
-                            variant="outline"
-                            className="shrink-0 px-1.5 py-0 text-[10px]"
-                          >
-                            系统
-                          </Badge>
-                        )}
-                      </div>
-                      <span className="truncate text-xs text-muted-foreground">
-                        {app.pkg} · UID {app.uid}
-                      </span>
-                    </div>
-                    <Checkbox
-                      checked={isSelected}
-                      onCheckedChange={() => togglePkg(app.pkg)}
-                      className="shrink-0"
-                    />
-                  </label>
-                )
-              })}
-            </div>
+                    app={app}
+                    isSelected={selected.has(app.pkg)}
+                    onToggle={togglePkg}
+                  />
+                ))}
+              </div>
+              {remaining > 0 && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setVisibleLimit((n) => n + PAGE_SIZE)}
+                  className="w-full"
+                >
+                  <ChevronDownIcon data-icon="inline-start" />
+                  展开更多（剩余 {remaining} 个应用）
+                </Button>
+              )}
+            </>
           )}
         </CardContent>
       </Card>
@@ -379,7 +484,10 @@ export function AppsTab({ initialMode, onRefreshInfo }: AppsTabProps) {
               variant="outline"
               size="sm"
               disabled={selected.size === 0 || saving}
-              onClick={() => setSelected(new Set())}
+              onClick={() => {
+                hapticTap(5)
+                setSelected(new Set())
+              }}
             >
               <EraserIcon data-icon="inline-start" />
               清空

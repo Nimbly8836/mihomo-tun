@@ -184,6 +184,12 @@ ov_get() {
       case "$_ov_v" in mixed|system|gvisor|mips) echo "$_ov_v" ;; *) echo "config" ;; esac ;;
     tun_mtu)
       case "$_ov_v" in 9000|1500|1400|1280) echo "$_ov_v" ;; *) echo "config" ;; esac ;;
+    tun_device)
+      case "$_ov_v" in eth9|ccmni9) echo "$_ov_v" ;; *) echo "config" ;; esac ;;
+    dns_mode)
+      case "$_ov_v" in redir-host|fake-ip) echo "$_ov_v" ;; *) echo "config" ;; esac ;;
+    disable_mixed_port)
+      case "$_ov_v" in true) echo "true" ;; *) echo "config" ;; esac ;;
     find_process_mode)
       case "$_ov_v" in strict|always|off) echo "$_ov_v" ;; *) echo "config" ;; esac ;;
     log_level)
@@ -193,24 +199,106 @@ ov_get() {
 }
 
 overrides_get() {
-  for _ok in ipv6 tun_stack strict_route tun_mtu allow_lan tcp_concurrent unified_delay find_process_mode log_level; do
+  for _ok in ipv6 tun_stack strict_route tun_mtu tun_device dns_mode disable_mixed_port allow_lan tcp_concurrent unified_delay find_process_mode log_level; do
     echo "${_ok}=$(ov_get "$_ok")"
   done
 }
 
 overrides_active_count() {
-  _oc=0
-  for _ok in ipv6 tun_stack strict_route tun_mtu allow_lan tcp_concurrent unified_delay find_process_mode log_level; do
-    [ "$(ov_get "$_ok")" != "config" ] && _oc=$((_oc+1))
-  done
-  echo "$_oc"
+  [ -f "$OVERRIDES_FILE" ] || { echo 0; return 0; }
+  if command -v awk >/dev/null 2>&1; then
+    awk -F= '
+      {
+        k=$1; v=$2; gsub(/\r|[[:space:]]/, "", k); gsub(/\r|[[:space:]]/, "", v)
+        if ((k=="ipv6"||k=="strict_route"||k=="allow_lan"||k=="tcp_concurrent"||k=="unified_delay") && (v=="true"||v=="false")) seen[k]=1
+        else if (k=="tun_stack" && (v=="mixed"||v=="system"||v=="gvisor"||v=="mips")) seen[k]=1
+        else if (k=="tun_mtu" && (v=="9000"||v=="1500"||v=="1400"||v=="1280")) seen[k]=1
+        else if (k=="tun_device" && (v=="eth9"||v=="ccmni9")) seen[k]=1
+        else if (k=="dns_mode" && (v=="redir-host"||v=="fake-ip")) seen[k]=1
+        else if (k=="disable_mixed_port" && v=="true") seen[k]=1
+        else if (k=="find_process_mode" && (v=="strict"||v=="always"||v=="off")) seen[k]=1
+        else if (k=="log_level" && (v=="silent"||v=="error"||v=="warning"||v=="info"||v=="debug")) seen[k]=1
+      }
+      END { c=0; for (k in seen) c++; print c }
+    ' "$OVERRIDES_FILE" 2>/dev/null || echo 0
+    return 0
+  fi
+  echo 0
 }
 
 overrides_apply() {
+  _old_dns="$(ov_get dns_mode)"
+  _old_ud="$(ov_get unified_delay)"
+  _old_dmp="$(ov_get disable_mixed_port)"
+  _old_dev="$(ov_get tun_device)"
   if [ -f "$OVERRIDES_FILE.new" ]; then
     if [ -f "$OVERRIDES_FILE" ]; then cp -f "$OVERRIDES_FILE" "$OVERRIDES_FILE.bak"; fi
     mv -f "$OVERRIDES_FILE.new" "$OVERRIDES_FILE"
   fi
+  _new_dns="$(ov_get dns_mode)"
+  _new_ud="$(ov_get unified_delay)"
+  _new_dmp="$(ov_get disable_mixed_port)"
+  _new_dev="$(ov_get tun_device)"
+
+  # Fast path: if core is running and none of the reload-only keys changed (dns_mode / unified_delay /
+  # disable_mixed_port / tun_device) and no key was reverted to "config" with unknown original value,
+  # apply concrete overrides directly via PATCH /configs in ~100ms (zero provider re-downloads!).
+  if is_running && [ "$_old_dns" = "$_new_dns" ] && [ "$_old_ud" = "$_new_ud" ] && [ "$_old_dmp" = "$_new_dmp" ] && [ "$_old_dev" = "$_new_dev" ]; then
+    CAND="$RUN_DIR/runtime.ov.yaml"
+    if build_runtime_cfg "$CAND" >/dev/null 2>&1; then
+      _pj="$(awk '
+        BEGIN { in_tun=0; sep="" }
+        function add(k, v) { out = out sep "\"" k "\":" v; sep="," }
+        function addt(k, v) { tout = tout tsep "\"" k "\":" v; tsep="," }
+        /^tun:/ { in_tun=1; next }
+        in_tun && /^[^[:space:]#]/ { in_tun=0 }
+        !in_tun {
+          if (/^ipv6:[[:space:]]*(true|false)/) { v=$2; gsub(/[^a-z]/,"",v); ipv6=v }
+          else if (/^allow-lan:[[:space:]]*(true|false)/) { v=$2; gsub(/[^a-z]/,"",v); lan=v }
+          else if (/^tcp-concurrent:[[:space:]]*(true|false)/) { v=$2; gsub(/[^a-z]/,"",v); tcpc=v }
+          else if (/^find-process-mode:[[:space:]]*/) { v=$2; gsub(/["'\''[:space:]]/,"",v); if (v=="strict"||v=="always"||v=="off") fpm=v }
+          else if (/^log-level:[[:space:]]*/) { v=$2; gsub(/["'\''[:space:]]/,"",v); if (v=="silent"||v=="error"||v=="warning"||v=="info"||v=="debug") ll=v }
+        }
+        in_tun {
+          if (/^[[:space:]]+stack:[[:space:]]*/) { v=$2; gsub(/["'\''[:space:]]/,"",v); if (v=="mixed"||v=="system"||v=="gvisor"||v=="mips") stk=v }
+          else if (/^[[:space:]]+strict-route:[[:space:]]*(true|false)/) { v=$2; gsub(/[^a-z]/,"",v); sr=v }
+          else if (/^[[:space:]]+mtu:[[:space:]]*[0-9]+/) { v=$2; gsub(/[^0-9]/,"",v); mtu=v }
+        }
+        END {
+          if (ipv6 != "") add("ipv6", ipv6)
+          if (lan != "") add("allow-lan", lan)
+          if (tcpc != "") add("tcp-concurrent", tcpc)
+          if (fpm != "") add("find-process-mode", "\"" fpm "\"")
+          if (ll != "") add("log-level", "\"" ll "\"")
+          tsep=""; tout=""
+          addt("enable", "true")
+          if (stk != "") addt("stack", "\"" stk "\"")
+          if (sr != "") addt("strict-route", sr)
+          if (mtu != "") addt("mtu", mtu)
+          add("tun", "{" tout "}")
+          print "{" out "}"
+        }
+      ' "$CAND" 2>/dev/null)"
+      if [ -n "$_pj" ]; then
+        _pcode="$(raw_http_status PATCH /configs "$_pj" 8)"
+        case "$_pcode" in
+          200|204)
+            mv -f "$CAND" "$RUN_CFG"
+            refresh_runtime_vars
+            sync_self_bypass
+            sync_ipv6
+            sync_tether
+            raw_http DELETE /connections "" 3 >/dev/null 2>&1 || true
+            rm -f "$OVERRIDES_FILE.bak"
+            echo "reloaded"
+            return 0
+            ;;
+        esac
+      fi
+    fi
+    rm -f "$CAND"
+  fi
+
   if ! reload_cfg; then
     if [ -f "$OVERRIDES_FILE.bak" ]; then
       mv -f "$OVERRIDES_FILE.bak" "$OVERRIDES_FILE"
@@ -407,6 +495,9 @@ build_runtime_cfg() {
   OV_TUN_STACK="$(ov_get tun_stack)"
   OV_STRICT_ROUTE="$(ov_get strict_route)"
   OV_TUN_MTU="$(ov_get tun_mtu)"
+  OV_TUN_DEVICE="$(ov_get tun_device)"
+  OV_DNS_MODE="$(ov_get dns_mode)"
+  OV_DISABLE_MIXED="$(ov_get disable_mixed_port)"
   OV_ALLOW_LAN="$(ov_get allow_lan)"
   OV_TCP_CONC="$(ov_get tcp_concurrent)"
   OV_UNIFIED_DELAY="$(ov_get unified_delay)"
@@ -414,367 +505,248 @@ build_runtime_cfg() {
   OV_LOG_LEVEL="$(ov_get log_level)"
 
   PMODE="$(perapp_mode)"
-  PUIDS="$(resolve_perapp_uids)"
+  PUIDS_CSV="$(resolve_perapp_uids | paste -sd, - 2>/dev/null || resolve_perapp_uids | tr '\n' ',' | sed 's/,$//')"
   APPLY_UIDS=0
   UID_KEY=""
-  if [ "$PMODE" = "blacklist" ] && [ -n "$PUIDS" ]; then
+  if [ "$PMODE" = "blacklist" ] && [ -n "$PUIDS_CSV" ]; then
     APPLY_UIDS=1
     UID_KEY="exclude-uid"
-  elif [ "$PMODE" = "whitelist" ] && [ -n "$PUIDS" ]; then
+  elif [ "$PMODE" = "whitelist" ] && [ -n "$PUIDS_CSV" ]; then
     APPLY_UIDS=1
     UID_KEY="include-uid"
   fi
 
-  strip_overridden_top_keys() {
-    while IFS= read -r _sline || [ -n "$_sline" ]; do
-      if [ "$HAS_CTRL" -eq 0 ]; then
-        case "$_sline" in external-controller:*) continue ;; esac
-      fi
-      if [ "$OV_IPV6" != "config" ]; then
-        case "$_sline" in ipv6:*) continue ;; esac
-      fi
-      if [ "$OV_ALLOW_LAN" != "config" ]; then
-        case "$_sline" in allow-lan:*) continue ;; esac
-      fi
-      if [ "$OV_TCP_CONC" != "config" ]; then
-        case "$_sline" in tcp-concurrent:*) continue ;; esac
-      fi
-      if [ "$OV_UNIFIED_DELAY" != "config" ]; then
-        case "$_sline" in unified-delay:*) continue ;; esac
-      fi
-      if [ "$OV_FIND_PROC" != "config" ]; then
-        case "$_sline" in find-process-mode:*) continue ;; esac
-      fi
-      if [ "$OV_LOG_LEVEL" != "config" ]; then
-        case "$_sline" in log-level:*) continue ;; esac
-      fi
-      printf '%s\n' "$_sline"
-    done
-  }
-
-  {
-    if [ "$HAS_CTRL" -eq 0 ]; then
-      echo "external-controller: 127.0.0.1:9090"
-    fi
-    if [ "$HAS_CORS" -eq 0 ]; then
-      echo "external-controller-cors:"
-      echo "  allow-origins:"
-      echo "    - '*'"
-      echo "  allow-private-network: true"
-    fi
-    if [ "$HAS_MARK" -eq 0 ]; then
-      echo "routing-mark: 16777216"
-    fi
-    if [ "$HAS_UI" -eq 0 ] && [ "$BUNDLED_UI" -eq 1 ]; then
-      echo "external-ui: ui/fldash"
-      if [ "$HAS_UI_URL" -eq 0 ]; then
-        echo "external-ui-url: https://github.com/Nimbly8836/FlDash/releases/latest/download/dist.zip"
-      fi
-    fi
-    [ "$OV_IPV6" != "config" ] && echo "ipv6: $OV_IPV6"
-    [ "$OV_ALLOW_LAN" != "config" ] && echo "allow-lan: $OV_ALLOW_LAN"
-    [ "$OV_TCP_CONC" != "config" ] && echo "tcp-concurrent: $OV_TCP_CONC"
-    [ "$OV_UNIFIED_DELAY" != "config" ] && echo "unified-delay: $OV_UNIFIED_DELAY"
-    [ "$OV_FIND_PROC" != "config" ] && echo "find-process-mode: $OV_FIND_PROC"
-    [ "$OV_LOG_LEVEL" != "config" ] && echo "log-level: $OV_LOG_LEVEL"
-
-    if [ "$HAS_TUN" -eq 1 ]; then
-      IN_TUN=0
-      IN_DNS=0
-      SKIP_UID=0
-      T_EN=0; T_AR=0; T_AD=0; T_DEV=0; T_DNS=0; T_STK=0; T_SR=0; T_MTU=0; T_IND="  "
-      D_EN=0; D_NS=0; D_IND="  "
-      flush_tun_tail() {
-        [ "$T_EN" -eq 0 ] && printf '%senable: true\n' "$T_IND"
-        [ "$T_DEV" -eq 0 ] && printf '%sdevice: mihomo0\n' "$T_IND"
-        [ "$T_AR" -eq 0 ] && printf '%sauto-route: true\n' "$T_IND"
-        [ "$T_AD" -eq 0 ] && printf '%sauto-detect-interface: false\n' "$T_IND"
-        if [ "$T_DNS" -eq 0 ]; then
-          printf '%sdns-hijack:\n' "$T_IND"
-          printf '%s  - any:53\n' "$T_IND"
-          printf '%s  - tcp://any:53\n' "$T_IND"
-        fi
-        if [ "$OV_TUN_STACK" != "config" ] && [ "$T_STK" -eq 0 ]; then
-          printf '%sstack: %s\n' "$T_IND" "$OV_TUN_STACK"
-        fi
-        if [ "$OV_STRICT_ROUTE" != "config" ] && [ "$T_SR" -eq 0 ]; then
-          printf '%sstrict-route: %s\n' "$T_IND" "$OV_STRICT_ROUTE"
-        fi
-        if [ "$OV_TUN_MTU" != "config" ] && [ "$T_MTU" -eq 0 ]; then
-          printf '%smtu: %s\n' "$T_IND" "$OV_TUN_MTU"
-        fi
-        if [ "$APPLY_UIDS" -eq 1 ]; then
-          printf '%s%s:\n' "$T_IND" "$UID_KEY"
-          for u in $PUIDS; do
-            printf '%s  - %s\n' "$T_IND" "$u"
-          done
-        fi
+  # Single-pass awk runtime config generator (~15ms on 2000-line YAML vs ~2500ms in mksh while-read).
+  # NOTE: Never pass multi-line strings in -v (BusyBox/Android awk rejects newlines in -v).
+  awk \
+    -v has_ctrl="$HAS_CTRL" \
+    -v has_cors="$HAS_CORS" \
+    -v has_mark="$HAS_MARK" \
+    -v has_ui="$HAS_UI" \
+    -v has_ui_url="$HAS_UI_URL" \
+    -v bundled_ui="$BUNDLED_UI" \
+    -v has_tun="$HAS_TUN" \
+    -v has_dns="$HAS_DNS" \
+    -v ov_ipv6="$OV_IPV6" \
+    -v ov_tun_stack="$OV_TUN_STACK" \
+    -v ov_strict_route="$OV_STRICT_ROUTE" \
+    -v ov_tun_mtu="$OV_TUN_MTU" \
+    -v ov_tun_device="$OV_TUN_DEVICE" \
+    -v ov_dns_mode="$OV_DNS_MODE" \
+    -v ov_disable_mixed="$OV_DISABLE_MIXED" \
+    -v ov_allow_lan="$OV_ALLOW_LAN" \
+    -v ov_tcp_conc="$OV_TCP_CONC" \
+    -v ov_unified_delay="$OV_UNIFIED_DELAY" \
+    -v ov_find_proc="$OV_FIND_PROC" \
+    -v ov_log_level="$OV_LOG_LEVEL" \
+    -v apply_uids="$APPLY_UIDS" \
+    -v uid_key="$UID_KEY" \
+    -v puids_csv="$PUIDS_CSV" \
+  '
+    function emit_uids(ind,    n, arr, i) {
+      if (apply_uids != 1 || puids_csv == "") return
+      printf "%s%s:\n", ind, uid_key
+      n = split(puids_csv, arr, ",")
+      for (i = 1; i <= n; i++) if (arr[i] != "") printf "%s  - %s\n", ind, arr[i]
+    }
+    function flush_tun_tail() {
+      if (!t_en) printf "%senable: true\n", t_ind
+      if (!t_dev) printf "%sdevice: %s\n", t_ind, (ov_tun_device != "config" ? ov_tun_device : "mihomo0")
+      if (!t_ar) printf "%sauto-route: true\n", t_ind
+      if (!t_ad) printf "%sauto-detect-interface: false\n", t_ind
+      if (!t_dns) {
+        printf "%sdns-hijack:\n%s  - any:53\n%s  - tcp://any:53\n", t_ind, t_ind, t_ind
       }
-      flush_dns_tail() {
-        [ "$D_EN" -eq 0 ] && printf '%senable: true\n' "$D_IND"
-        if [ "$D_NS" -eq 0 ]; then
-          printf '%snameserver:\n' "$D_IND"
-          printf '%s  - 223.5.5.5\n' "$D_IND"
-          printf '%s  - 119.29.29.29\n' "$D_IND"
-        fi
+      if (ov_tun_stack != "config" && !t_stk) printf "%sstack: %s\n", t_ind, ov_tun_stack
+      if (ov_strict_route != "config" && !t_sr) printf "%sstrict-route: %s\n", t_ind, ov_strict_route
+      if (ov_tun_mtu != "config" && !t_mtu) printf "%smtu: %s\n", t_ind, ov_tun_mtu
+      emit_uids(t_ind)
+    }
+    function flush_dns_tail() {
+      if (!d_en) printf "%senable: true\n", d_ind
+      if (ov_dns_mode != "config" && !d_mode) printf "%senhanced-mode: %s\n", d_ind, ov_dns_mode
+      if (!d_ns) {
+        printf "%snameserver:\n%s  - 223.5.5.5\n%s  - 119.29.29.29\n", d_ind, d_ind, d_ind
       }
-      while IFS= read -r line || [ -n "$line" ]; do
-        if [ "$IN_TUN" -eq 1 ]; then
-          case "$line" in
-            ""|" "*|"	"*|"#"*)
-              case "$line" in
-                " "*|"	"*)
-                  if [ "$T_EN" -eq 0 ] && [ "$T_AR" -eq 0 ] && [ "$T_AD" -eq 0 ] && [ "$T_DEV" -eq 0 ] && [ "$T_DNS" -eq 0 ] && [ "$T_STK" -eq 0 ] && [ "$T_SR" -eq 0 ] && [ "$T_MTU" -eq 0 ]; then
-                    _lead=$(printf '%s' "$line" | sed -n 's/^\([[:space:]][[:space:]]*\)[A-Za-z0-9_<-].*/\1/p')
-                    [ -n "$_lead" ] && T_IND="$_lead"
-                  fi
-                  if [ "$SKIP_UID" -eq 1 ]; then
-                    case "$line" in
-                      "${T_IND} "*|"${T_IND}	"*|*"- "*)
-                        continue
-                        ;;
-                      *)
-                        SKIP_UID=0
-                        ;;
-                    esac
-                  fi
-                  if [ "$APPLY_UIDS" -eq 1 ]; then
-                    case "$line" in
-                      "${T_IND}include-uid:"*|"${T_IND}exclude-uid:"*)
-                        SKIP_UID=1
-                        continue
-                        ;;
-                    esac
-                  fi
-                  case "$line" in
-                    "${T_IND}enable:"*)
-                      T_EN=1; printf '%senable: true\n' "$T_IND"; continue ;;
-                    "${T_IND}auto-route:"*)
-                      T_AR=1; printf '%sauto-route: true\n' "$T_IND"; continue ;;
-                    "${T_IND}auto-detect-interface:"*)
-                      T_AD=1; printf '%sauto-detect-interface: false\n' "$T_IND"; continue ;;
-                    "${T_IND}device:"*)
-                      T_DEV=1; printf '%s\n' "$line"; continue ;;
-                    "${T_IND}dns-hijack:"*)
-                      T_DNS=1; printf '%s\n' "$line"; continue ;;
-                    "${T_IND}stack:"*)
-                      T_STK=1
-                      if [ "$OV_TUN_STACK" != "config" ]; then
-                        printf '%sstack: %s\n' "$T_IND" "$OV_TUN_STACK"
-                      else
-                        printf '%s\n' "$line"
-                      fi
-                      continue ;;
-                    "${T_IND}strict-route:"*)
-                      T_SR=1
-                      if [ "$OV_STRICT_ROUTE" != "config" ]; then
-                        printf '%sstrict-route: %s\n' "$T_IND" "$OV_STRICT_ROUTE"
-                      else
-                        printf '%s\n' "$line"
-                      fi
-                      continue ;;
-                    "${T_IND}mtu:"*)
-                      T_MTU=1
-                      if [ "$OV_TUN_MTU" != "config" ]; then
-                        printf '%smtu: %s\n' "$T_IND" "$OV_TUN_MTU"
-                      else
-                        printf '%s\n' "$line"
-                      fi
-                      continue ;;
-                  esac
-                  ;;
-                "")
-                  [ "$SKIP_UID" -eq 1 ] && continue
-                  ;;
-              esac
-              printf '%s\n' "$line"
-              continue
-              ;;
-            *)
-              SKIP_UID=0
-              flush_tun_tail
-              IN_TUN=0
-              ;;
-          esac
-        elif [ "$IN_DNS" -eq 1 ]; then
-          case "$line" in
-            ""|" "*|"	"*|"#"*)
-              case "$line" in
-                " "*|"	"*)
-                  if [ "$D_EN" -eq 0 ] && [ "$D_NS" -eq 0 ]; then
-                    _lead=$(printf '%s' "$line" | sed -n 's/^\([[:space:]][[:space:]]*\)[A-Za-z0-9_<-].*/\1/p')
-                    [ -n "$_lead" ] && D_IND="$_lead"
-                  fi
-                  case "$line" in
-                    "${D_IND}enable:"*)
-                      D_EN=1; printf '%senable: true\n' "$D_IND"; continue ;;
-                    "${D_IND}nameserver:"*)
-                      D_NS=1; printf '%s\n' "$line"; continue ;;
-                  esac
-                  ;;
-              esac
-              printf '%s\n' "$line"
-              continue
-              ;;
-            *)
-              flush_dns_tail
-              IN_DNS=0
-              ;;
-          esac
-        fi
-
-        if [ "$HAS_CTRL" -eq 0 ]; then
-          case "$line" in external-controller:*) continue ;; esac
-        fi
-        [ "$OV_IPV6" != "config" ] && case "$line" in ipv6:*) continue ;; esac
-        [ "$OV_ALLOW_LAN" != "config" ] && case "$line" in allow-lan:*) continue ;; esac
-        [ "$OV_TCP_CONC" != "config" ] && case "$line" in tcp-concurrent:*) continue ;; esac
-        [ "$OV_UNIFIED_DELAY" != "config" ] && case "$line" in unified-delay:*) continue ;; esac
-        [ "$OV_FIND_PROC" != "config" ] && case "$line" in find-process-mode:*) continue ;; esac
-        [ "$OV_LOG_LEVEL" != "config" ] && case "$line" in log-level:*) continue ;; esac
-        case "$line" in
-          tun:*"{}"*)
-            echo "tun:"
-            IN_TUN=1
-            continue
-            ;;
-          tun:*)
-            echo "$line"
-            IN_TUN=1
-            continue
-            ;;
-          dns:*"{}"*)
-            echo "dns:"
-            IN_DNS=1
-            continue
-            ;;
-          dns:*)
-            echo "$line"
-            IN_DNS=1
-            continue
-            ;;
-        esac
-        printf '%s\n' "$line"
-      done < "$CLEAN"
-      if [ "$IN_TUN" -eq 1 ]; then flush_tun_tail; fi
-      if [ "$IN_DNS" -eq 1 ]; then flush_dns_tail; fi
-    else
-      if [ "$HAS_DNS" -eq 1 ]; then
-        IN_DNS=0; D_EN=0; D_NS=0; D_IND="  "
-        flush_dns_tail() {
-          [ "$D_EN" -eq 0 ] && printf '%senable: true\n' "$D_IND"
-          if [ "$D_NS" -eq 0 ]; then
-            printf '%snameserver:\n' "$D_IND"
-            printf '%s  - 223.5.5.5\n' "$D_IND"
-            printf '%s  - 119.29.29.29\n' "$D_IND"
-          fi
+    }
+    BEGIN {
+      if (has_ctrl == 0) print "external-controller: 127.0.0.1:9090"
+      if (has_cors == 0) {
+        print "external-controller-cors:"
+        print "  allow-origins:"
+        print "    - '\''*'\''"
+        print "  allow-private-network: true"
+      }
+      if (has_mark == 0) print "routing-mark: 16777216"
+      if (has_ui == 0 && bundled_ui == 1) {
+        print "external-ui: ui/fldash"
+        if (has_ui_url == 0) print "external-ui-url: https://github.com/Nimbly8836/FlDash/releases/latest/download/dist.zip"
+      }
+      if (ov_ipv6 != "config") print "ipv6: " ov_ipv6
+      if (ov_allow_lan != "config") print "allow-lan: " ov_allow_lan
+      if (ov_tcp_conc != "config") print "tcp-concurrent: " ov_tcp_conc
+      if (ov_unified_delay != "config") print "unified-delay: " ov_unified_delay
+      if (ov_find_proc != "config") print "find-process-mode: " ov_find_proc
+      if (ov_log_level != "config") print "log-level: " ov_log_level
+      if (ov_disable_mixed == "true") {
+        print "mixed-port: 0"
+        print "port: 0"
+        print "socks-port: 0"
+      }
+      in_tun = 0; in_dns = 0; skip_uid = 0
+      t_en=0; t_ar=0; t_ad=0; t_dev=0; t_dns=0; t_stk=0; t_sr=0; t_mtu=0; t_ind="  "; t_ind_set=0
+      d_en=0; d_ns=0; d_mode=0; d_ind="  "; d_ind_set=0
+    }
+    {
+      line = $0
+      if (in_tun) {
+        if (line == "" || line ~ /^[[:space:]#]/) {
+          if (line ~ /^[[:space:]]/) {
+            if (!t_ind_set && match(line, /^[[:space:]]+[A-Za-z0-9_<-]/)) {
+              match(line, /^[[:space:]]+/)
+              t_ind = substr(line, 1, RLENGTH)
+              t_ind_set = 1
+            }
+            if (skip_uid) {
+              if (index(line, t_ind " ") == 1 || index(line, t_ind "\t") == 1 || line ~ /^[[:space:]]*- /) next
+              skip_uid = 0
+            }
+            if (apply_uids == 1 && (index(line, t_ind "include-uid:") == 1 || index(line, t_ind "exclude-uid:") == 1)) {
+              skip_uid = 1; next
+            }
+            if (index(line, t_ind "enable:") == 1) { t_en=1; print t_ind "enable: true"; next }
+            if (index(line, t_ind "auto-route:") == 1) { t_ar=1; print t_ind "auto-route: true"; next }
+            if (index(line, t_ind "auto-detect-interface:") == 1) { t_ad=1; print t_ind "auto-detect-interface: false"; next }
+            if (index(line, t_ind "device:") == 1) {
+              t_dev=1
+              print (ov_tun_device != "config" ? t_ind "device: " ov_tun_device : line)
+              next
+            }
+            if (index(line, t_ind "dns-hijack:") == 1) { t_dns=1; print line; next }
+            if (index(line, t_ind "stack:") == 1) {
+              t_stk=1
+              print (ov_tun_stack != "config" ? t_ind "stack: " ov_tun_stack : line)
+              next
+            }
+            if (index(line, t_ind "strict-route:") == 1) {
+              t_sr=1
+              print (ov_strict_route != "config" ? t_ind "strict-route: " ov_strict_route : line)
+              next
+            }
+            if (index(line, t_ind "mtu:") == 1) {
+              t_mtu=1
+              print (ov_tun_mtu != "config" ? t_ind "mtu: " ov_tun_mtu : line)
+              next
+            }
+          } else if (line == "" && skip_uid) {
+            next
+          }
+          print line
+          next
+        } else {
+          skip_uid = 0
+          flush_tun_tail()
+          in_tun = 0
         }
-        strip_overridden_top_keys < "$CLEAN" | {
-          while IFS= read -r line || [ -n "$line" ]; do
-            if [ "$IN_DNS" -eq 1 ]; then
-              case "$line" in
-                ""|" "*|"	"*|"#"*)
-                  case "$line" in
-                    " "*|"	"*)
-                      if [ "$D_EN" -eq 0 ] && [ "$D_NS" -eq 0 ]; then
-                        _lead=$(printf '%s' "$line" | sed -n 's/^\([[:space:]][[:space:]]*\)[A-Za-z0-9_<-].*/\1/p')
-                        [ -n "$_lead" ] && D_IND="$_lead"
-                      fi
-                      case "$line" in
-                        "${D_IND}enable:"*)
-                          D_EN=1; printf '%senable: true\n' "$D_IND"; continue ;;
-                        "${D_IND}nameserver:"*)
-                          D_NS=1; printf '%s\n' "$line"; continue ;;
-                      esac
-                      ;;
-                  esac
-                  printf '%s\n' "$line"
-                  continue
-                  ;;
-                *)
-                  flush_dns_tail
-                  IN_DNS=0
-                  ;;
-              esac
-            fi
-            case "$line" in
-              dns:*"{}"*)
-                echo "dns:"
-                IN_DNS=1
-                continue
-                ;;
-              dns:*)
-                echo "$line"
-                IN_DNS=1
-                continue
-                ;;
-            esac
-            printf '%s\n' "$line"
-          done
-          if [ "$IN_DNS" -eq 1 ]; then flush_dns_tail; fi
+      } else if (in_dns) {
+        if (line == "" || line ~ /^[[:space:]#]/) {
+          if (line ~ /^[[:space:]]/) {
+            if (!d_ind_set && match(line, /^[[:space:]]+[A-Za-z0-9_<-]/)) {
+              match(line, /^[[:space:]]+/)
+              d_ind = substr(line, 1, RLENGTH)
+              d_ind_set = 1
+            }
+            if (index(line, d_ind "enable:") == 1) { d_en=1; print d_ind "enable: true"; next }
+            if (index(line, d_ind "enhanced-mode:") == 1) {
+              d_mode=1
+              print (ov_dns_mode != "config" ? d_ind "enhanced-mode: " ov_dns_mode : line)
+              next
+            }
+            if (index(line, d_ind "nameserver:") == 1) { d_ns=1; print line; next }
+          }
+          print line
+          next
+        } else {
+          flush_dns_tail()
+          in_dns = 0
         }
-      else
-        strip_overridden_top_keys < "$CLEAN"
-      fi
-      _eff_stack="mixed"
-      [ "$OV_TUN_STACK" != "config" ] && _eff_stack="$OV_TUN_STACK"
-      _eff_mtu="9000"
-      [ "$OV_TUN_MTU" != "config" ] && _eff_mtu="$OV_TUN_MTU"
-      echo ""
-      echo "tun:"
-      echo "  enable: true"
-      echo "  stack: $_eff_stack"
-      echo "  device: mihomo0"
-      echo "  auto-route: true"
-      echo "  auto-detect-interface: false"
-      if [ "$OV_STRICT_ROUTE" != "config" ]; then
-        echo "  strict-route: $OV_STRICT_ROUTE"
-      fi
-      echo "  dns-hijack:"
-      echo "    - any:53"
-      echo "    - tcp://any:53"
-      echo "  mtu: $_eff_mtu"
-      if [ "$APPLY_UIDS" -eq 1 ]; then
-        printf '  %s:\n' "$UID_KEY"
-        for u in $PUIDS; do
-          printf '    - %s\n' "$u"
-        done
-      fi
-    fi
+      }
 
-    if [ "$HAS_DNS" -eq 0 ]; then
-      echo ""
-      echo "dns:"
-      echo "  enable: true"
-      echo "  listen: 127.0.0.1:1053"
-      echo "  enhanced-mode: fake-ip"
-      echo "  fake-ip-range: 198.18.0.1/16"
-      echo "  fake-ip-filter:"
-      echo "    - '*.lan'"
-      echo "    - '*.local'"
-      echo "    - 'localhost.ptlogin2.qq.com'"
-      echo "    - '+.msftconnecttest.com'"
-      echo "    - '+.msftncsi.com'"
-      echo "    - 'connectivitycheck.gstatic.com'"
-      echo "    - 'connectivitycheck.android.com'"
-      echo "    - 'connect.rom.miui.com'"
-      echo "    - 'captive.apple.com'"
-      echo "    - 'time.*.com'"
-      echo "    - 'ntp.*.com'"
-      echo "    - 'dns.alidns.com'"
-      echo "    - 'doh.pub'"
-      echo "    - 'dns.google'"
-      echo "    - 'cloudflare-dns.com'"
-      echo "  default-nameserver:"
-      echo "    - 223.5.5.5"
-      echo "    - 119.29.29.29"
-      echo "  nameserver:"
-      echo "    - 223.5.5.5"
-      echo "    - 119.29.29.29"
-      echo "    - https://dns.alidns.com/dns-query"
-      echo "    - https://doh.pub/dns-query"
-    fi
-  } > "$OUT"
+      if (has_ctrl == 0 && line ~ /^external-controller:/) next
+      if (ov_ipv6 != "config" && line ~ /^ipv6:/) next
+      if (ov_allow_lan != "config" && line ~ /^allow-lan:/) next
+      if (ov_tcp_conc != "config" && line ~ /^tcp-concurrent:/) next
+      if (ov_unified_delay != "config" && line ~ /^unified-delay:/) next
+      if (ov_find_proc != "config" && line ~ /^find-process-mode:/) next
+      if (ov_log_level != "config" && line ~ /^log-level:/) next
+      if (ov_disable_mixed == "true" && line ~ /^(mixed-port|port|socks-port):/) next
+
+      if (has_tun == 1 && line ~ /^tun:/) {
+        print (line ~ /\{\}/ ? "tun:" : line)
+        in_tun = 1; next
+      }
+      if (has_dns == 1 && line ~ /^dns:/) {
+        print (line ~ /\{\}/ ? "dns:" : line)
+        in_dns = 1; next
+      }
+      print line
+    }
+    END {
+      if (in_tun) flush_tun_tail()
+      if (in_dns) flush_dns_tail()
+      if (has_tun == 0) {
+        eff_stack = (ov_tun_stack != "config" ? ov_tun_stack : "mixed")
+        eff_mtu = (ov_tun_mtu != "config" ? ov_tun_mtu : "9000")
+        eff_dev = (ov_tun_device != "config" ? ov_tun_device : "mihomo0")
+        print ""
+        print "tun:"
+        print "  enable: true"
+        print "  stack: " eff_stack
+        print "  device: " eff_dev
+        print "  auto-route: true"
+        print "  auto-detect-interface: false"
+        if (ov_strict_route != "config") print "  strict-route: " ov_strict_route
+        print "  dns-hijack:"
+        print "    - any:53"
+        print "    - tcp://any:53"
+        print "  mtu: " eff_mtu
+        emit_uids("  ")
+      }
+      if (has_dns == 0) {
+        eff_dmode = (ov_dns_mode != "config" ? ov_dns_mode : "fake-ip")
+        print ""
+        print "dns:"
+        print "  enable: true"
+        print "  listen: 127.0.0.1:1053"
+        print "  enhanced-mode: " eff_dmode
+        print "  fake-ip-range: 198.18.0.1/16"
+        print "  fake-ip-filter:"
+        print "    - '\''*.lan'\''"
+        print "    - '\''*.local'\''"
+        print "    - '\''localhost.ptlogin2.qq.com'\''"
+        print "    - '\''+.msftconnecttest.com'\''"
+        print "    - '\''+.msftncsi.com'\''"
+        print "    - '\''connectivitycheck.gstatic.com'\''"
+        print "    - '\''connectivitycheck.android.com'\''"
+        print "    - '\''connect.rom.miui.com'\''"
+        print "    - '\''captive.apple.com'\''"
+        print "    - '\''time.*.com'\''"
+        print "    - '\''ntp.*.com'\''"
+        print "    - '\''dns.alidns.com'\''"
+        print "    - '\''doh.pub'\''"
+        print "    - '\''dns.google'\''"
+        print "    - '\''cloudflare-dns.com'\''"
+        print "  default-nameserver:"
+        print "    - 223.5.5.5"
+        print "    - 119.29.29.29"
+        print "  nameserver:"
+        print "    - 223.5.5.5"
+        print "    - 119.29.29.29"
+        print "    - https://dns.alidns.com/dns-query"
+        print "    - https://doh.pub/dns-query"
+      }
+    }
+  ' "$CLEAN" > "$OUT"
   rm -f "$CLEAN"
   chmod 644 "$OUT" 2>/dev/null
   return 0
@@ -833,10 +805,14 @@ cleanup_rules() {
 
   ip link set "$TUN" down 2>/dev/null
   ip link del "$TUN" 2>/dev/null
-  if [ "$TUN" != "mihomo0" ]; then
-    ip link set mihomo0 down 2>/dev/null
-    ip link del mihomo0 2>/dev/null
-  fi
+  for _td in mihomo0 eth9 ccmni9; do
+    if [ "$TUN" != "$_td" ]; then
+      ip -d link show "$_td" 2>/dev/null | grep -q 'tun' && {
+        ip link set "$_td" down 2>/dev/null
+        ip link del "$_td" 2>/dev/null
+      }
+    fi
+  done
   cleanup_netprobe
   rm -f "$LAST_UPLINK_FILE" "$START_CFG" "$RELOAD_CFG" 2>/dev/null
   return 0

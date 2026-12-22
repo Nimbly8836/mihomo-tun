@@ -28,6 +28,7 @@ import {
 import {
   api,
   enableNativeEdgeToEdge,
+  hapticTap,
   isPreviewMode,
   lsGet,
   lsSet,
@@ -113,27 +114,35 @@ export function App() {
   }, [refreshInfo])
 
   const handleTogglePower = async () => {
+    hapticTap()
     setBusyAction("power")
+    const starting = !info.running
+    const tid = toast.add({
+      title: starting ? "正在启动内核…" : "正在停止内核…",
+      type: "loading",
+      timeout: 0,
+    })
     try {
-      if (!info.running) {
+      if (starting) {
         const out = await api.start()
         if (out.includes("started")) {
-          toast.add({ title: "内核已启动", type: "success" })
+          toast.update(tid, { title: "内核已启动", type: "success", timeout: 2500 })
         } else if (out.includes("already running")) {
-          toast.add({ title: "内核已在运行", type: "info" })
+          toast.update(tid, { title: "内核已在运行", type: "info", timeout: 2500 })
         } else {
-          toast.add({
+          toast.update(tid, {
             title: "启动失败",
             description: out.slice(0, 120),
             type: "error",
+            timeout: 4500,
           })
         }
       } else {
         await api.stop()
-        toast.add({ title: "内核已停止", type: "info" })
+        toast.update(tid, { title: "内核已停止", type: "info", timeout: 2500 })
       }
     } catch {
-      toast.add({ title: "操作失败", type: "error" })
+      toast.update(tid, { title: "操作失败", type: "error", timeout: 3500 })
     } finally {
       setBusyAction(null)
       await refreshInfo(false)
@@ -141,17 +150,24 @@ export function App() {
   }
 
   const handleTogglePause = async () => {
+    hapticTap()
     setBusyAction("pause")
+    const resuming = info.paused
+    const tid = toast.add({
+      title: resuming ? "正在恢复代理…" : "正在暂停代理…",
+      type: "loading",
+      timeout: 0,
+    })
     try {
-      if (info.paused) {
+      if (resuming) {
         await api.resume()
-        toast.add({ title: "代理已恢复", type: "success" })
+        toast.update(tid, { title: "代理已恢复", type: "success", timeout: 2500 })
       } else {
         await api.pause()
-        toast.add({ title: "已暂停为直连", type: "info" })
+        toast.update(tid, { title: "已暂停为直连", type: "info", timeout: 2500 })
       }
     } catch {
-      toast.add({ title: "操作失败", type: "error" })
+      toast.update(tid, { title: "操作失败", type: "error", timeout: 3500 })
     } finally {
       setBusyAction(null)
       await refreshInfo(false)
@@ -159,20 +175,27 @@ export function App() {
   }
 
   const handleReload = async () => {
+    hapticTap()
     setBusyAction("reload")
+    const tid = toast.add({
+      title: "正在热重载配置…",
+      type: "loading",
+      timeout: 0,
+    })
     try {
       const out = await api.reload()
       if (/reloaded|validated|started/.test(out)) {
-        toast.add({ title: "配置已热重载", type: "success" })
+        toast.update(tid, { title: "配置已热重载", type: "success", timeout: 2500 })
       } else {
-        toast.add({
+        toast.update(tid, {
           title: "重载失败",
           description: out.slice(0, 120),
           type: "error",
+          timeout: 4500,
         })
       }
     } catch {
-      toast.add({ title: "重载失败", type: "error" })
+      toast.update(tid, { title: "重载失败", type: "error", timeout: 3500 })
     } finally {
       setBusyAction(null)
       await refreshInfo(false)
@@ -180,20 +203,27 @@ export function App() {
   }
 
   const handleRestart = async () => {
+    hapticTap()
     setBusyAction("restart")
+    const tid = toast.add({
+      title: "正在重启内核…",
+      type: "loading",
+      timeout: 0,
+    })
     try {
       const out = await api.restart()
       if (out.includes("started")) {
-        toast.add({ title: "内核已重启", type: "success" })
+        toast.update(tid, { title: "内核已重启", type: "success", timeout: 2500 })
       } else {
-        toast.add({
+        toast.update(tid, {
           title: "重启失败",
           description: out.slice(0, 120),
           type: "error",
+          timeout: 4500,
         })
       }
     } catch {
-      toast.add({ title: "重启失败", type: "error" })
+      toast.update(tid, { title: "重启失败", type: "error", timeout: 3500 })
     } finally {
       setBusyAction(null)
       await refreshInfo(false)
@@ -201,45 +231,65 @@ export function App() {
   }
 
   const handleSetMode = async (mode: ProxyMode) => {
+    hapticTap()
     const prevMode = info.mode
+    const label = { rule: "规则", global: "全局", direct: "直连" }[mode]
     setInfo((prev) => ({ ...prev, mode, paused: false }))
+    const tid = toast.add({
+      title: `正在切换为${label}模式…`,
+      type: "loading",
+      timeout: 0,
+    })
     try {
       const out = await api.setMode(mode)
       if (/^error:/i.test(out)) {
         setInfo((prev) => ({ ...prev, mode: prevMode }))
-        toast.add({
+        toast.update(tid, {
           title: "切换模式失败",
           description: out.replace(/^error:\s*/i, ""),
           type: "error",
+          timeout: 4000,
         })
       } else {
-        const label = { rule: "规则", global: "全局", direct: "直连" }[mode]
-        toast.add({ title: `已切换为${label}模式`, type: "success" })
+        toast.update(tid, {
+          title: `已切换为${label}模式`,
+          type: "success",
+          timeout: 2200,
+        })
       }
     } catch {
       setInfo((prev) => ({ ...prev, mode: prevMode }))
-      toast.add({ title: "切换模式失败", type: "error" })
+      toast.update(tid, { title: "切换模式失败", type: "error", timeout: 3500 })
     } finally {
-      await refreshInfo(false)
+      void refreshInfo(false)
     }
   }
 
   const handleSetTether = async (mode: TetherMode) => {
+    hapticTap()
+    const label = { proxy: "共享代理", bypass: "绕过直连", off: "关闭" }[mode]
     setInfo((prev) => ({ ...prev, tether: mode }))
+    const tid = toast.add({
+      title: `正在应用热点设置：${label}…`,
+      type: "loading",
+      timeout: 0,
+    })
     try {
       await api.setTether(mode)
-      const label = { proxy: "共享代理", bypass: "绕过直连", off: "关闭" }[
-        mode
-      ]
-      toast.add({ title: `热点共享：${label}`, type: "success" })
+      toast.update(tid, {
+        title: `热点共享：${label}`,
+        type: "success",
+        timeout: 2200,
+      })
     } catch {
-      toast.add({ title: "切换热点共享失败", type: "error" })
+      toast.update(tid, { title: "切换热点共享失败", type: "error", timeout: 3500 })
     } finally {
-      await refreshInfo(false)
+      void refreshInfo(false)
     }
   }
 
   const handleToggleAutoStart = async (enabled: boolean) => {
+    hapticTap()
     setInfo((prev) => ({ ...prev, autoStart: enabled }))
     try {
       await api.setAutoStart(enabled)

@@ -303,25 +303,32 @@ export function ProfilesTab({ hasBak, onRefreshInfo }: ProfilesTabProps) {
 
   const handleUpdateOne = async (item: ProfileItem) => {
     setUpdatingId(item.id)
+    const tid = toast.add({
+      title: `正在拉取「${item.name}」…`,
+      type: "loading",
+      timeout: 0,
+    })
     try {
       const out = await api.updateProfile(item.id)
       if (/^error:/i.test(out)) {
-        toast.add({
+        toast.update(tid, {
           title: `更新「${item.name}」失败`,
           description: out.replace(/^error:\s*/i, ""),
           type: "error",
+          timeout: 4500,
         })
       } else {
-        toast.add({
+        toast.update(tid, {
           title: `「${item.name}」已更新并通过校验`,
           description: item.id === activeId ? "当前运行配置已自动热重载" : undefined,
           type: "success",
+          timeout: 2600,
         })
       }
       await loadProfiles(false)
-      await onRefreshInfo()
+      void onRefreshInfo()
     } catch {
-      toast.add({ title: "更新订阅异常", type: "error" })
+      toast.update(tid, { title: "更新订阅异常", type: "error", timeout: 3500 })
     } finally {
       setUpdatingId(null)
     }
@@ -329,23 +336,29 @@ export function ProfilesTab({ hasBak, onRefreshInfo }: ProfilesTabProps) {
 
   const handleUpdateAll = async () => {
     setUpdatingAll(true)
+    const tid = toast.add({
+      title: "正在批量更新全部订阅…",
+      type: "loading",
+      timeout: 0,
+    })
     try {
       const out = await api.updateAllProfiles()
       const m = out.match(/ok=(\d+),fail=(\d+)/)
       if (m) {
         const ok = Number(m[1])
         const fail = Number(m[2])
-        toast.add({
+        toast.update(tid, {
           title: fail > 0 ? `完成：成功 ${ok}，失败 ${fail}` : `全部 ${ok} 个订阅已更新`,
           type: fail > 0 ? "warning" : "success",
+          timeout: 3000,
         })
       } else {
-        toast.add({ title: "订阅更新完成", type: "success" })
+        toast.update(tid, { title: "订阅更新完成", type: "success", timeout: 2500 })
       }
       await loadProfiles(false)
-      await onRefreshInfo()
+      void onRefreshInfo()
     } catch {
-      toast.add({ title: "批量更新失败", type: "error" })
+      toast.update(tid, { title: "批量更新失败", type: "error", timeout: 3500 })
     } finally {
       setUpdatingAll(false)
     }
@@ -354,24 +367,31 @@ export function ProfilesTab({ hasBak, onRefreshInfo }: ProfilesTabProps) {
   const handleSwitchActive = async (item: ProfileItem) => {
     if (item.id === activeId) return
     setSwitchingId(item.id)
+    const tid = toast.add({
+      title: `正在切换至「${item.name}」…`,
+      type: "loading",
+      timeout: 0,
+    })
     try {
       const out = await api.useProfile(item.id)
       if (/^error:|fatal/i.test(out)) {
-        toast.add({
+        toast.update(tid, {
           title: "切换失败（原配置已保留）",
           description: out.replace(/^error:\s*/i, "").slice(0, 120),
           type: "error",
+          timeout: 4500,
         })
       } else {
-        toast.add({
+        toast.update(tid, {
           title: `已切换至「${item.name}」`,
           type: "success",
+          timeout: 2500,
         })
       }
       await loadProfiles(false)
-      await onRefreshInfo()
+      void onRefreshInfo()
     } catch {
-      toast.add({ title: "切换配置失败", type: "error" })
+      toast.update(tid, { title: "切换配置失败", type: "error", timeout: 3500 })
     } finally {
       setSwitchingId(null)
     }
