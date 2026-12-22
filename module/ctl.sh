@@ -54,7 +54,7 @@ active_cfg_file() {
 }
 
 cfg_tun_device() {
-  f="$(active_cfg_file)"
+  f="${1:-$(active_cfg_file)}"
   [ -f "$f" ] || { echo "mihomo0"; return 0; }
   d=$(sed -n '/^tun:[[:space:]]*\(#.*\)\{0,1\}$/,/^[^[:space:]#]/{
     /^[[:space:]][[:space:]]*device:[[:space:]]*/{
@@ -72,7 +72,7 @@ cfg_tun_device() {
 }
 
 cfg_routing_mark() {
-  f="$(active_cfg_file)"
+  f="${1:-$(active_cfg_file)}"
   [ -f "$f" ] || { echo "16777216"; return 0; }
   m=$(sed -n 's/^routing-mark:[[:space:]]*//p' "$f" 2>/dev/null | head -n 1 | sed 's/[[:space:]]*#.*$//' | tr -d "\"'\r ")
   case "$m" in
@@ -173,7 +173,7 @@ ov_get() {
     ipv6|strict_route|allow_lan|tcp_concurrent|unified_delay)
       case "$_ov_v" in true|false) echo "$_ov_v" ;; *) echo "config" ;; esac ;;
     tun_stack)
-      case "$_ov_v" in mixed|system|gvisor) echo "$_ov_v" ;; *) echo "config" ;; esac ;;
+      case "$_ov_v" in mixed|system|gvisor|mips) echo "$_ov_v" ;; *) echo "config" ;; esac ;;
     tun_mtu)
       case "$_ov_v" in 9000|1500|1400|1280) echo "$_ov_v" ;; *) echo "config" ;; esac ;;
     find_process_mode)
@@ -258,11 +258,14 @@ build_runtime_cfg() {
     return 1
   fi
   CLEAN="$RUN_DIR/.clean.tmp"
-  sed '1s/^\xef\xbb\xbf//; /^[[:space:]]*---[[:space:]]*$/d; /^[[:space:]]*\.\.\.[[:space:]]*$/d' "$SRC" > "$CLEAN"
+  tr -d '\r' < "$SRC" | sed '1s/^\xef\xbb\xbf//; /^[[:space:]]*---[[:space:]]*$/d; /^[[:space:]]*\.\.\.[[:space:]]*$/d' > "$CLEAN"
 
   HAS_CTRL=0
   CTRL_VAL=$(sed -n 's/^external-controller:[[:space:]]*//p' "$CLEAN" 2>/dev/null | head -n 1 | sed 's/[[:space:]]*#.*$//' | tr -d "\"'\r ")
   case "$CTRL_VAL" in *:*) HAS_CTRL=1 ;; esac
+
+  HAS_CORS=0
+  grep -q '^external-controller-cors:' "$CLEAN" 2>/dev/null && HAS_CORS=1
 
   HAS_MARK=0
   grep -q '^routing-mark:' "$CLEAN" 2>/dev/null && HAS_MARK=1
@@ -273,6 +276,28 @@ build_runtime_cfg() {
   grep -q '^external-ui-url:' "$CLEAN" 2>/dev/null && HAS_UI_URL=1
   BUNDLED_UI=0
   [ -f "$DATA/ui/fldash/index.html" ] && BUNDLED_UI=1
+
+  # If user's config specifies an external-ui directory (e.g. "./FlDash/") pointing to FlDash
+  # that hasn't been populated yet, seed it from the offline bundled FlDash so /ui/ works
+  # immediately without waiting for or failing on a GitHub download.
+  if [ "$HAS_UI" -eq 1 ] && [ "$BUNDLED_UI" -eq 1 ]; then
+    _cfg_ui="$(cfg_external_ui "$CLEAN")"
+    _cfg_ui_url="$(cfg_external_ui_url "$CLEAN")"
+    _ui_rel=$(printf '%s' "$_cfg_ui" | sed 's#^\./##; s#/*$##')
+    case "$_ui_rel" in
+      ""|/*|*..*|ui/fldash) ;;
+      *)
+        _ui_lower=$(printf '%s %s' "$_ui_rel" "$_cfg_ui_url" | tr 'A-Z' 'a-z')
+        case "$_ui_lower" in
+          *fldash*)
+            if [ ! -f "$DATA/$_ui_rel/index.html" ]; then
+              mkdir -p "$DATA/$_ui_rel" 2>/dev/null && cp -af "$DATA/ui/fldash/." "$DATA/$_ui_rel/" 2>/dev/null || true
+            fi
+            ;;
+        esac
+        ;;
+    esac
+  fi
 
   HAS_TUN=0
   grep -qE '^tun:[[:space:]]*(#.*)?$|^tun:[[:space:]]*\{[[:space:]]*\}' "$CLEAN" 2>/dev/null && HAS_TUN=1
@@ -332,6 +357,12 @@ build_runtime_cfg() {
   {
     if [ "$HAS_CTRL" -eq 0 ]; then
       echo "external-controller: 127.0.0.1:9090"
+    fi
+    if [ "$HAS_CORS" -eq 0 ]; then
+      echo "external-controller-cors:"
+      echo "  allow-origins:"
+      echo "    - '*'"
+      echo "  allow-private-network: true"
     fi
     if [ "$HAS_MARK" -eq 0 ]; then
       echo "routing-mark: 16777216"
@@ -685,7 +716,7 @@ cleanup_rules() {
     [ -n "$pref" ] || break
     ip rule del pref "$pref" 2>/dev/null || break
   done
-  for p in 8920 9000 9001 9010; do
+  for p in 8920 9000 9001 9010 9020; do
     while ip rule del pref "$p" 2>/dev/null; do :; done
   done
   ip route flush table 2022 2>/dev/null
@@ -697,7 +728,7 @@ cleanup_rules() {
     [ -n "$pref" ] || break
     ip -6 rule del pref "$pref" 2>/dev/null || break
   done
-  for p in 8920 9000 9001 9010; do
+  for p in 8920 9000 9001 9010 9020; do
     while ip -6 rule del pref "$p" 2>/dev/null; do :; done
   done
   ip -6 route flush table 2022 2>/dev/null
@@ -715,33 +746,61 @@ cleanup_rules() {
 
 tun_nop_pref() {
   _r="${1:-$(ip rule show 2>/dev/null)}"
+  if printf '%s\n' "$_r" | grep -q '^9020:'; then
+    echo "9020"
+    return 0
+  fi
   _p=$(printf '%s\n' "$_r" | sed -n 's/^\([0-9][0-9]*\):[[:space:]]*from all nop.*/\1/p' | head -n 1)
   echo "${_p:-9010}"
+}
+
+# Pre-install pref 9020 nop + pref 8920 fwmark goto 9020 BEFORE spawning mihomo.
+# sing-tun only manages prefs 9000..9010, so pref 8920->9020 remains untouched across
+# updateTun() and eliminates the startup race where proxy-providers / rule-providers /
+# DoH DNS queries hit 9000: lookup 2022 and fail with ENETUNREACH.
+preinstall_self_bypass() {
+  while ip rule del pref 8920 2>/dev/null; do :; done
+  while ip rule del pref 9020 2>/dev/null; do :; done
+  if ip rule add pref 9020 nop 2>/dev/null; then
+    ip rule add pref 8920 fwmark "$SELF_MARK/$SELF_MARK" goto 9020 2>/dev/null || true
+  fi
+  while ip -6 rule del pref 8920 2>/dev/null; do :; done
+  while ip -6 rule del pref 9020 2>/dev/null; do :; done
+  if ip -6 rule add pref 9020 nop 2>/dev/null; then
+    ip -6 rule add pref 8920 fwmark "$SELF_MARK/$SELF_MARK" goto 9020 2>/dev/null || true
+  fi
+  return 0
 }
 
 sync_self_bypass() {
   is_running || {
     while ip rule del pref 8920 2>/dev/null; do :; done
+    while ip rule del pref 9020 2>/dev/null; do :; done
     while ip -6 rule del pref 8920 2>/dev/null; do :; done
+    while ip -6 rule del pref 9020 2>/dev/null; do :; done
     return 0
   }
   sb_r4="$(ip rule show 2>/dev/null)"
-  sb_nop4="$(tun_nop_pref "$sb_r4")"
-  if printf '%s\n' "$sb_r4" | grep -q "^${sb_nop4}:"; then
-    if ! printf '%s\n' "$sb_r4" | grep -q '^8920:'; then
-      ip rule add pref 8920 fwmark "$SELF_MARK/$SELF_MARK" goto "$sb_nop4" 2>/dev/null
+  if ! printf '%s\n' "$sb_r4" | grep -q '^8920:'; then
+    if ! printf '%s\n' "$sb_r4" | grep -q '^9020:'; then
+      ip rule add pref 9020 nop 2>/dev/null || true
+      sb_r4="$(ip rule show 2>/dev/null)"
     fi
-  else
-    while ip rule del pref 8920 2>/dev/null; do :; done
+    sb_nop4="$(tun_nop_pref "$sb_r4")"
+    if printf '%s\n' "$sb_r4" | grep -q "^${sb_nop4}:"; then
+      ip rule add pref 8920 fwmark "$SELF_MARK/$SELF_MARK" goto "$sb_nop4" 2>/dev/null || true
+    fi
   fi
   sb_r6="$(ip -6 rule show 2>/dev/null)"
-  sb_nop6="$(tun_nop_pref "$sb_r6")"
-  if printf '%s\n' "$sb_r6" | grep -q "^${sb_nop6}:"; then
-    if ! printf '%s\n' "$sb_r6" | grep -q '^8920:'; then
-      ip -6 rule add pref 8920 fwmark "$SELF_MARK/$SELF_MARK" goto "$sb_nop6" 2>/dev/null
+  if ! printf '%s\n' "$sb_r6" | grep -q '^8920:'; then
+    if ! printf '%s\n' "$sb_r6" | grep -q '^9020:'; then
+      ip -6 rule add pref 9020 nop 2>/dev/null || true
+      sb_r6="$(ip -6 rule show 2>/dev/null)"
     fi
-  else
-    while ip -6 rule del pref 8920 2>/dev/null; do :; done
+    sb_nop6="$(tun_nop_pref "$sb_r6")"
+    if printf '%s\n' "$sb_r6" | grep -q "^${sb_nop6}:"; then
+      ip -6 rule add pref 8920 fwmark "$SELF_MARK/$SELF_MARK" goto "$sb_nop6" 2>/dev/null || true
+    fi
   fi
   return 0
 }
@@ -947,42 +1006,76 @@ sync_tether() {
 
 # ---------- HTTP controller helper & uplink detection ----------
 
-raw_http() {
-  method="$1"; path="$2"; body="$3"
+find_nc_cmd() {
+  for _bb in /data/adb/ksu/bin/busybox /data/adb/ap/bin/busybox /data/adb/magisk/busybox; do
+    if [ -x "$_bb" ] && "$_bb" nc --help >/dev/null 2>&1; then
+      echo "$_bb nc"
+      return 0
+    fi
+  done
+  if command -v nc >/dev/null 2>&1; then
+    echo "nc"
+    return 0
+  fi
+  return 1
+}
+
+raw_http_exchange() {
+  method="$1"; path="$2"; body="$3"; timeout="${4:-4}"
   port="$(cfg_port)"
   sec="$(cfg_secret)"
   blen=$(printf '%s' "$body" | wc -c | tr -d ' ')
   if command -v curl >/dev/null 2>&1; then
     if [ -n "$sec" ]; then
       if [ "$blen" -gt 0 ]; then
-        curl -sS -m 3 -X "$method" -H "Authorization: Bearer $sec" -H "Content-Type: application/json" -d "$body" "http://127.0.0.1:$port$path" 2>/dev/null
+        curl -sS -i -m "$timeout" -X "$method" -H "Authorization: Bearer $sec" -H "Content-Type: application/json" -d "$body" "http://127.0.0.1:$port$path" 2>/dev/null
       else
-        curl -sS -m 3 -X "$method" -H "Authorization: Bearer $sec" "http://127.0.0.1:$port$path" 2>/dev/null
+        curl -sS -i -m "$timeout" -X "$method" -H "Authorization: Bearer $sec" "http://127.0.0.1:$port$path" 2>/dev/null
       fi
     else
       if [ "$blen" -gt 0 ]; then
-        curl -sS -m 3 -X "$method" -H "Content-Type: application/json" -d "$body" "http://127.0.0.1:$port$path" 2>/dev/null
+        curl -sS -i -m "$timeout" -X "$method" -H "Content-Type: application/json" -d "$body" "http://127.0.0.1:$port$path" 2>/dev/null
       else
-        curl -sS -m 3 -X "$method" "http://127.0.0.1:$port$path" 2>/dev/null
+        curl -sS -i -m "$timeout" -X "$method" "http://127.0.0.1:$port$path" 2>/dev/null
       fi
     fi
-  elif [ "$method" = "GET" ] && command -v wget >/dev/null 2>&1; then
-    if [ -n "$sec" ]; then
-      wget -q -T 3 --header="Authorization: Bearer $sec" -O - "http://127.0.0.1:$port$path" 2>/dev/null
-    else
-      wget -q -T 3 -O - "http://127.0.0.1:$port$path" 2>/dev/null
-    fi
-  elif command -v nc >/dev/null 2>&1; then
-    # Keep stdin open briefly so toybox/BusyBox nc does not exit on EOF before reading response.
-    if [ -n "$sec" ]; then
-      _resp=$( (printf '%s %s HTTP/1.1\r\nHost: 127.0.0.1:%s\r\nAuthorization: Bearer %s\r\nContent-Type: application/json\r\nContent-Length: %s\r\nConnection: close\r\n\r\n%s' \
-        "$method" "$path" "$port" "$sec" "$blen" "$body"; sleep 0.25) | nc -w 3 127.0.0.1 "$port" 2>/dev/null )
-    else
-      _resp=$( (printf '%s %s HTTP/1.1\r\nHost: 127.0.0.1:%s\r\nContent-Type: application/json\r\nContent-Length: %s\r\nConnection: close\r\n\r\n%s' \
-        "$method" "$path" "$port" "$blen" "$body"; sleep 0.25) | nc -w 3 127.0.0.1 "$port" 2>/dev/null )
-    fi
-    printf '%s\n' "$_resp" | tr -d '\r' | sed '1,/^$/d'
+    return $?
   fi
+  _nc="$(find_nc_cmd 2>/dev/null || true)"
+  if [ -n "$_nc" ]; then
+    _hold=1
+    [ "$timeout" -ge 10 ] 2>/dev/null && _hold=3
+    if [ -n "$sec" ]; then
+      (printf '%s %s HTTP/1.1\r\nHost: 127.0.0.1:%s\r\nAuthorization: Bearer %s\r\nContent-Type: application/json\r\nContent-Length: %s\r\nConnection: close\r\n\r\n%s' \
+        "$method" "$path" "$port" "$sec" "$blen" "$body"; sleep "$_hold") | $_nc -w "$timeout" 127.0.0.1 "$port" 2>/dev/null
+    else
+      (printf '%s %s HTTP/1.1\r\nHost: 127.0.0.1:%s\r\nContent-Type: application/json\r\nContent-Length: %s\r\nConnection: close\r\n\r\n%s' \
+        "$method" "$path" "$port" "$blen" "$body"; sleep "$_hold") | $_nc -w "$timeout" 127.0.0.1 "$port" 2>/dev/null
+    fi
+    return $?
+  fi
+  if [ "$method" = "GET" ] && command -v wget >/dev/null 2>&1; then
+    _wbody=""
+    if [ -n "$sec" ]; then
+      _wbody="$(wget -q -T "$timeout" --header="Authorization: Bearer $sec" -O - "http://127.0.0.1:$port$path" 2>/dev/null)" || return 1
+    else
+      _wbody="$(wget -q -T "$timeout" -O - "http://127.0.0.1:$port$path" 2>/dev/null)" || return 1
+    fi
+    printf 'HTTP/1.1 200 OK\r\n\r\n%s' "$_wbody"
+    return 0
+  fi
+  return 1
+}
+
+raw_http() {
+  _resp="$(raw_http_exchange "$1" "$2" "$3" "${4:-4}")" || return 1
+  printf '%s\n' "$_resp" | tr -d '\r' | sed '1,/^$/d'
+}
+
+raw_http_status() {
+  _resp="$(raw_http_exchange "$1" "$2" "$3" "${4:-4}")" || { echo "000"; return 1; }
+  _code="$(printf '%s\n' "$_resp" | tr -d '\r' | sed -n 's#^HTTP/[0-9.]*[[:space:]]*\([0-9][0-9][0-9]\).*#\1#p' | head -n 1)"
+  echo "${_code:-000}"
 }
 
 extract_json_mode() {
@@ -1282,10 +1375,24 @@ wait_tun_rules() {
 
 # ---------- lifecycle commands ----------
 
+retry_failed_providers_bg() {
+  (
+    sleep 4
+    is_running || exit 0
+    _failed=$(sed -n 's/.*initial proxy provider \([^ ]*\) error:.*/\1/p' "$LOGF" 2>/dev/null | sort -u)
+    [ -n "$_failed" ] || exit 0
+    for _fp in $_failed; do
+      is_running || exit 0
+      raw_http PUT "/providers/proxies/$_fp" "" 15 >/dev/null 2>&1 || true
+    done
+  ) >/dev/null 2>&1 &
+}
+
 start() {
   if is_running; then echo "already running"; return 0; fi
   rm -f "$PIDF" "$RUN_DIR/paused"
   stop_netwatch
+  refresh_runtime_vars
   cleanup_tether
   cleanup_ipv6
   cleanup_rules
@@ -1294,20 +1401,32 @@ start() {
   build_runtime_cfg "$RUN_CFG" || return 1
   validate_runtime_cfg "$RUN_CFG" || return 1
   refresh_runtime_vars
+  # Clean custom TUN device name (e.g. utun-mihomo) if it differed from previous config.
+  ip link set "$TUN" down 2>/dev/null || true
+  ip link del "$TUN" 2>/dev/null || true
 
   [ -f "$LOGF" ] && mv -f "$LOGF" "$LOGF.old"
   cd "$DATA" || return 1
 
+  # Pre-install pref 8920 -> 9020 BEFORE spawning mihomo so proxy-providers,
+  # rule-providers, and DoH DNS queries NEVER hit 9000: lookup 2022 during startup.
+  preinstall_self_bypass
+  _r4_pre="$(ip rule show 2>/dev/null)"
+  _r6_pre="$(ip -6 rule show 2>/dev/null)"
+
   LAUNCH_CFG="$RUN_CFG"
-  init_if="$(default_uplink_iface)"
-  if is_valid_uplink_name "$init_if"; then
-    {
-      printf 'interface-name: "%s"\n' "$init_if"
-      grep -v '^interface-name:' "$RUN_CFG"
-    } > "$START_CFG" 2>/dev/null
-    if [ -s "$START_CFG" ]; then
-      chmod 644 "$START_CFG" 2>/dev/null
-      LAUNCH_CFG="$START_CFG"
+  # Only pin interface-name at launch if mark-based bypass routing is NOT ready on this kernel.
+  if ! { [ $((SELF_MARK_DEC % 65536)) -eq 0 ] && has_self_bypass "$_r4_pre" "" && has_kernel_default_routing "$_r4_pre" "$_r6_pre"; }; then
+    init_if="$(default_uplink_iface)"
+    if is_valid_uplink_name "$init_if"; then
+      {
+        printf 'interface-name: "%s"\n' "$init_if"
+        grep -v '^interface-name:' "$RUN_CFG"
+      } > "$START_CFG" 2>/dev/null
+      if [ -s "$START_CFG" ]; then
+        chmod 644 "$START_CFG" 2>/dev/null
+        LAUNCH_CFG="$START_CFG"
+      fi
     fi
   fi
 
@@ -1315,14 +1434,7 @@ start() {
   echo $! > "$PIDF"
 
   i=0
-  _sb_applied=0
   while [ $i -lt 100 ]; do
-    # Install pref 8920 bypass the instant sing-tun installs its rules, so proxy-providers
-    # and rule-providers downloading during startup NEVER loop back into TUN.
-    if [ "$_sb_applied" -eq 0 ] && ip rule show 2>/dev/null | grep -qE 'from all nop|^9010:'; then
-      sync_self_bypass
-      _sb_applied=1
-    fi
     if grep -q "RESTful API listening" "$LOGF" 2>/dev/null || { [ $((i % 4)) -eq 3 ] && raw_http GET /version "" | grep -q '"version"'; }; then
       wait_tun_rules
       sync_self_bypass
@@ -1331,6 +1443,7 @@ start() {
       sync_tether
       sync_netprobe "$(default_uplink_iface)" "" ""
       start_netwatch
+      retry_failed_providers_bg
       echo "started"
       return 0
     fi
@@ -1351,6 +1464,7 @@ start() {
   sync_tether
   sync_netprobe "$(default_uplink_iface)" "" ""
   start_netwatch
+  retry_failed_providers_bg
   echo "started"
   return 0
 }
@@ -1399,15 +1513,28 @@ reload_cfg() {
     return $?
   fi
 
-  raw_http PUT "/configs?force=true" "{\"path\":\"$RUN_CFG\"}" >/dev/null
-  sync_self_bypass
-  sync_ipv6
-  pin_uplink
-  sync_tether
-  raw_http DELETE /connections "" >/dev/null
-  raw_http POST /cache/dns/flush "" >/dev/null
-  echo "reloaded"
-  return 0
+  _rc_code="$(raw_http_status PUT "/configs?force=true" "{\"path\":\"$RUN_CFG\"}" 25)"
+  case "$_rc_code" in
+    200|204)
+      sync_self_bypass
+      sync_ipv6
+      pin_uplink
+      sync_tether
+      raw_http DELETE /connections "" >/dev/null
+      raw_http POST /cache/dns/flush "" >/dev/null
+      retry_failed_providers_bg
+      echo "reloaded"
+      return 0
+      ;;
+    *)
+      # If hot-reload API call failed (e.g. device lacks curl/nc or controller changed),
+      # fall back to clean restart so the new profile/config ALWAYS takes effect.
+      stop >/dev/null
+      sleep 0.4
+      start
+      return $?
+      ;;
+  esac
 }
 
 pause_core() {
@@ -1956,10 +2083,15 @@ print_diag() {
   logkb="$(( $(wc -c < "$LOGF" 2>/dev/null || echo 0) / 1024 ))"
   echo "内核版本: $(cat "$DIR/.version" 2>/dev/null || echo '-')"
   echo "运行状态: $(is_running && ([ -f "$RUN_DIR/paused" ] && echo '已暂停' || echo '运行中') || echo '已停止')"
-  echo "配置文件: $CFG"
+  echo "配置文件: $CFG ($(wc -c < "$CFG" 2>/dev/null | tr -d ' ') B)"
   echo "控制器: 127.0.0.1:$(cfg_port) (external-ui: $(cfg_external_ui | sed 's/^$/无/'))"
   echo "TUN 设备: $TUN"
   echo "防回环标记: $SELF_MARK_DEC ($SELF_MARK) · pref 8920: $selfbypass"
+  echo "HTTP 客户端: $(command -v curl 2>/dev/null || find_nc_cmd 2>/dev/null || command -v wget 2>/dev/null || echo '无')"
+  if is_running; then
+    _prov_err=$(grep -E 'initial proxy provider .* error' "$LOGF" 2>/dev/null | tail -n 3 | tr '\n' '; ')
+    [ -n "$_prov_err" ] && echo "最近 Provider 异常: $_prov_err"
+  fi
   echo "默认出口网卡: ${uplink:-无}"
   echo "策略规则数 (table 2022): ${rules:-0} · 路由数: ${routes:-0}"
   echo "分应用模式: $(perapp_mode) ($(grep -c '[^[:space:]]' "$PERAPP_PKGS_FILE" 2>/dev/null || echo 0) 个应用)"

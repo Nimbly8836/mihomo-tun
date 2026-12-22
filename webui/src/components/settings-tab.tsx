@@ -279,7 +279,7 @@ export function SettingsTab({
                         const next = vals[0] as OverrideTunStack | undefined
                         if (next) setOv((p) => ({ ...p, tunStack: next }))
                       }}
-                      className="grid w-full grid-cols-4"
+                      className="grid w-full grid-cols-5"
                     >
                       <ToggleGroupItem value="config" className="w-full text-xs">
                         跟随
@@ -293,9 +293,12 @@ export function SettingsTab({
                       <ToggleGroupItem value="gvisor" className="w-full text-xs">
                         gvisor
                       </ToggleGroupItem>
+                      <ToggleGroupItem value="mips" className="w-full text-xs">
+                        mips
+                      </ToggleGroupItem>
                     </ToggleGroup>
                     <FieldDescription>
-                      mixed 均衡推荐，system 吞吐高省电，gvisor 兼容性最强
+                      mixed 均衡推荐，system 吞吐高省电，gvisor 兼容性最强，mips 为 Mihomo 新版协议栈
                     </FieldDescription>
                   </Field>
 

@@ -298,4 +298,23 @@ printf '%s\n' "$APPS_OUT2" | grep -q '^com\.tencent\.mm|10201|1$'
 printf '%s\n' "$APPS_OUT2" | grep -q '^com\.android\.systemui|10042|0$'
 echo "  ok: list_apps multi-line pm & packages.list fallback tests passed"
 
+echo "==> 8. FlDash auto-seed, CORS fallback, CRLF & mips stack tests"
+printf 'mixed-port: 7897\r\nexternal-controller: ":29090"\r\nexternal-ui: "./FlDash/"\r\nexternal-ui-url: https://github.com/Nimbly8836/FlDash/releases/latest/download/dist.zip\r\ntun:\r\n  enable: true\r\n  stack: mips\r\n  device: utun-mihomo\r\n\r\n  auto-route: true\r\n  auto-detect-interface: true\r\ndns:\r\n  enable: true\r\n  nameserver:\r\n    - https://1.1.1.1/dns-query\r\nrules:\r\n  - MATCH,DIRECT\r\n' > "$SANDBOX/data/config.yaml"
+rm -rf "$SANDBOX/data/FlDash" "$SANDBOX/overrides.conf"
+sh -eu -c '
+  . "'"$SANDBOX"'/lib.sh"
+  build_runtime_cfg "'"$SANDBOX"'/run/runtime.s8.yaml"
+  [ "$(cfg_port "'"$SANDBOX"'/run/runtime.s8.yaml")" = "29090" ]
+  [ "$(cfg_tun_device "'"$SANDBOX"'/run/runtime.s8.yaml")" = "utun-mihomo" ]
+  [ "$(tun_nop_pref "9000: from all lookup 2022
+9010: from all nop
+9020: from all nop")" = "9020" ]
+'
+test -s "$SANDBOX/data/FlDash/index.html"
+grep -q '^external-controller-cors:$' "$SANDBOX/run/runtime.s8.yaml"
+grep -q '^  stack: mips$' "$SANDBOX/run/runtime.s8.yaml"
+grep -q '^  auto-detect-interface: false$' "$SANDBOX/run/runtime.s8.yaml"
+! grep -q $'\r' "$SANDBOX/run/runtime.s8.yaml"
+echo "  ok: FlDash auto-seed, CORS, CRLF & mips stack tests passed"
+
 echo "ALL TESTS PASSED!"

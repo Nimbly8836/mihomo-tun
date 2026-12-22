@@ -2,6 +2,7 @@
 # Magisk / KernelSU / APatch late-start boot hook.
 # Waits for Android Netd default route, then starts mihomo if auto_start is enabled.
 DIR=/data/adb/mihomo_tun
+[ -f "$DIR/auto_start" ] || exit 0
 sleep 15
 [ -f "$DIR/auto_start" ] || exit 0
 [ -x "$DIR/ctl.sh" ] || [ -f "$DIR/ctl.sh" ] || exit 0

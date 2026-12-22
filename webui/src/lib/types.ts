@@ -6,7 +6,7 @@ export type ProfileType = "remote" | "local"
 export type FetchMode = "auto" | "direct" | "proxy"
 
 export type OverrideBool = "config" | "true" | "false"
-export type OverrideTunStack = "config" | "mixed" | "system" | "gvisor"
+export type OverrideTunStack = "config" | "mixed" | "system" | "gvisor" | "mips"
 export type OverrideTunMtu = "config" | "9000" | "1500" | "1400" | "1280"
 export type OverrideFindProcess = "config" | "strict" | "always" | "off"
 export type OverrideLogLevel =

@@ -5,6 +5,14 @@ for _d in /data/adb/ksu/bin /data/adb/ap/bin /data/adb/magisk; do
 done
 export PATH
 
+if [ -z "${SSL_CERT_DIR:-}" ]; then
+  if [ -d /apex/com.android.conscrypt/cacerts ]; then
+    export SSL_CERT_DIR=/apex/com.android.conscrypt/cacerts
+  elif [ -d /system/etc/security/cacerts ]; then
+    export SSL_CERT_DIR=/system/etc/security/cacerts
+  fi
+fi
+
 DIR=/data/adb/mihomo_tun
 BIN=$DIR/bin/mihomo
 PREV=$DIR/bin/mihomo.prev.gz
