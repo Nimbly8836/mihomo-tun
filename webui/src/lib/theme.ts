@@ -1,4 +1,5 @@
 import * as React from "react"
+import { flushSync } from "react-dom"
 
 export type ThemePreference = "system" | "light" | "dark"
 export type ResolvedTheme = "light" | "dark"
@@ -22,6 +23,7 @@ const EASING = "cubic-bezier(0.4, 0, 0.2, 1)"
 let inFlight = false
 let runSeq = 0
 let safetyTimer: ReturnType<typeof setTimeout> | null = null
+let activeAnim: Animation | null = null
 
 function safeStorageGet(key: string): string {
   try {
@@ -159,10 +161,33 @@ function applyDomTheme(resolved: ResolvedTheme): void {
   root.style.colorScheme = resolved
 }
 
+const VT_STYLE_ID = "mt-vt-z-style"
+
 function setDirectionAttr(dir: "expand" | "shrink" | null): void {
   const root = document.documentElement
-  if (!dir) root.removeAttribute(TRANSITION_ATTR)
-  else root.setAttribute(TRANSITION_ATTR, dir)
+  let styleEl = document.getElementById(VT_STYLE_ID) as HTMLStyleElement | null
+
+  if (!dir) {
+    root.removeAttribute(TRANSITION_ATTR)
+    root.style.removeProperty("--vt-old-z")
+    root.style.removeProperty("--vt-new-z")
+    if (styleEl) styleEl.textContent = ""
+  } else {
+    root.setAttribute(TRANSITION_ATTR, dir)
+    const oldZ = dir === "shrink" ? "9999" : "1"
+    const newZ = dir === "shrink" ? "1" : "9999"
+    root.style.setProperty("--vt-old-z", oldZ)
+    root.style.setProperty("--vt-new-z", newZ)
+    // Inject bare ::view-transition-old/new(root) z-index rules so older Android WebViews
+    // (Chromium 111-125) that ignore attribute selectors or CSS vars on view-transition
+    // pseudo-elements STILL place ::view-transition-old(root) strictly on top when shrinking.
+    if (!styleEl) {
+      styleEl = document.createElement("style")
+      styleEl.id = VT_STYLE_ID
+      document.head.appendChild(styleEl)
+    }
+    styleEl.textContent = `::view-transition-old(root){z-index:${oldZ}!important;animation:none!important;mix-blend-mode:normal!important;}::view-transition-new(root){z-index:${newZ}!important;animation:none!important;mix-blend-mode:normal!important;}`
+  }
 }
 
 function triggerHaptic(): void {
@@ -199,6 +224,14 @@ function finishTransition(seq: number): void {
   if (safetyTimer) {
     clearTimeout(safetyTimer)
     safetyTimer = null
+  }
+  if (activeAnim) {
+    try {
+      activeAnim.cancel()
+    } catch {
+      // Ignore cancel errors.
+    }
+    activeAnim = null
   }
   setDirectionAttr(null)
 }
@@ -246,6 +279,14 @@ export function setThemeWithRipple(
 
   const seq = ++runSeq
   inFlight = true
+  if (activeAnim) {
+    try {
+      activeAnim.cancel()
+    } catch {
+      // Ignore cancel errors.
+    }
+    activeAnim = null
+  }
   setDirectionAttr(isShrink ? "shrink" : "expand")
 
   safetyTimer = setTimeout(() => finishTransition(seq), DURATION_MS + 300)
@@ -253,7 +294,9 @@ export function setThemeWithRipple(
   let transition: { ready: Promise<void>; finished: Promise<void> }
   try {
     transition = doc.startViewTransition(() => {
-      commitTheme(normalized, nextResolved)
+      flushSync(() => {
+        commitTheme(normalized, nextResolved)
+      })
     })
   } catch {
     finishTransition(seq)
@@ -274,10 +317,10 @@ export function setThemeWithRipple(
     .then(() => {
       if (seq !== runSeq) return
       try {
-        document.documentElement.animate(keyframes, {
+        activeAnim = document.documentElement.animate(keyframes, {
           duration: DURATION_MS,
           easing: EASING,
-          fill: "both",
+          fill: "forwards",
           pseudoElement,
         })
       } catch {
