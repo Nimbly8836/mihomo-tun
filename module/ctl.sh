@@ -163,6 +163,14 @@ perapp_mode() {
   esac
 }
 
+count_nonempty_lines() {
+  _cn_c=0
+  if [ -f "$1" ]; then
+    _cn_c=$(grep -c '[^[:space:]]' "$1" 2>/dev/null) || _cn_c=0
+  fi
+  echo "${_cn_c:-0}"
+}
+
 ov_get() {
   _ov_k="$1"
   _ov_v=""
@@ -258,7 +266,29 @@ build_runtime_cfg() {
     return 1
   fi
   CLEAN="$RUN_DIR/.clean.tmp"
-  tr -d '\r' < "$SRC" | sed '1s/^\xef\xbb\xbf//; /^[[:space:]]*---[[:space:]]*$/d; /^[[:space:]]*\.\.\.[[:space:]]*$/d' > "$CLEAN"
+  # Strip optional UTF-8 BOM, CRLF, and YAML document markers (--- / ...) using pure POSIX
+  # shell + tr + grep (NEVER GNU sed \xef\xbb\xbf, which fails on Android toybox sed and
+  # produces an empty file!).
+  _bom="$(printf '\357\273\277')"
+  {
+    IFS= read -r _first_line || true
+    _first_line="${_first_line#"$_bom"}"
+    printf '%s\n' "$_first_line"
+    cat
+  } < "$SRC" | tr -d '\r' | grep -Ev '^[[:space:]]*(---|\.\.\.)[[:space:]]*$' > "$CLEAN" || true
+
+  if [ ! -s "$CLEAN" ]; then
+    echo "error: failed to preprocess config (empty clean output from $SRC)" >&2
+    rm -f "$CLEAN"
+    return 1
+  fi
+  _src_sz=$(wc -c < "$SRC" 2>/dev/null | tr -d ' ')
+  _cln_sz=$(wc -c < "$CLEAN" 2>/dev/null | tr -d ' ')
+  if [ "${_src_sz:-0}" -gt 200 ] && [ "${_cln_sz:-0}" -lt 20 ]; then
+    echo "error: config preprocessing unexpectedly truncated $SRC (${_src_sz}B -> ${_cln_sz}B)" >&2
+    rm -f "$CLEAN"
+    return 1
+  fi
 
   HAS_CTRL=0
   CTRL_VAL=$(sed -n 's/^external-controller:[[:space:]]*//p' "$CLEAN" 2>/dev/null | head -n 1 | sed 's/[[:space:]]*#.*$//' | tr -d "\"'\r ")
@@ -1622,7 +1652,7 @@ print_info() {
   echo "routing=$routing"
   echo "tether=$(tether_mode)"
   echo "perapp_mode=$(perapp_mode)"
-  echo "perapp_count=$(grep -c '[^[:space:]]' "$PERAPP_PKGS_FILE" 2>/dev/null || echo 0)"
+  echo "perapp_count=$(count_nonempty_lines "$PERAPP_PKGS_FILE")"
   echo "auto_start=$([ -f "$DIR/auto_start" ] && echo 1 || echo 0)"
   echo "val_err=$(head -n 1 "$VAL_LOG" 2>/dev/null | tr -d '\r')"
   echo "has_bak=$([ -s "$CFG.bak" ] && echo 1 || echo 0)"
@@ -2083,7 +2113,7 @@ print_diag() {
   logkb="$(( $(wc -c < "$LOGF" 2>/dev/null || echo 0) / 1024 ))"
   echo "内核版本: $(cat "$DIR/.version" 2>/dev/null || echo '-')"
   echo "运行状态: $(is_running && ([ -f "$RUN_DIR/paused" ] && echo '已暂停' || echo '运行中') || echo '已停止')"
-  echo "配置文件: $CFG ($(wc -c < "$CFG" 2>/dev/null | tr -d ' ') B)"
+  echo "配置文件: $CFG ($(wc -c < "$CFG" 2>/dev/null | tr -d ' ') B) · runtime: $([ -f "$RUN_CFG" ] && wc -c < "$RUN_CFG" 2>/dev/null | tr -d ' ' || echo 0) B"
   echo "控制器: 127.0.0.1:$(cfg_port) (external-ui: $(cfg_external_ui | sed 's/^$/无/'))"
   echo "TUN 设备: $TUN"
   echo "防回环标记: $SELF_MARK_DEC ($SELF_MARK) · pref 8920: $selfbypass"
@@ -2094,13 +2124,14 @@ print_diag() {
   fi
   echo "默认出口网卡: ${uplink:-无}"
   echo "策略规则数 (table 2022): ${rules:-0} · 路由数: ${routes:-0}"
-  echo "分应用模式: $(perapp_mode) ($(grep -c '[^[:space:]]' "$PERAPP_PKGS_FILE" 2>/dev/null || echo 0) 个应用)"
+  echo "分应用模式: $(perapp_mode) ($(count_nonempty_lines "$PERAPP_PKGS_FILE") 个应用)"
   echo "热点共享: $(tether_mode) · 活动共享网卡: ${tifs:-无}"
   echo "IPv6 隧道拦截: $ipv6blk"
   echo "其它 TUN 设备: ${foreign_tun:-无}"
   echo "开机自启: $([ -f "$DIR/auto_start" ] && echo '开启' || echo '关闭')"
   echo "日志大小: ${logkb} KB"
-  echo "最近校验异常: $(head -n 1 "$VAL_LOG" 2>/dev/null | sed 's/^$/正常/')"
+  _val_line="$(head -n 1 "$VAL_LOG" 2>/dev/null | tr -d '\r')"
+  echo "最近校验异常: ${_val_line:-正常}"
   echo "ip 命令: $([ -x /system/bin/ip ] && echo '/system/bin/ip (Android)' || command -v ip 2>/dev/null || echo '未找到')"
   if command -v settings >/dev/null 2>&1; then
     echo "系统私人 DNS: $(settings get global private_dns_mode 2>/dev/null || echo '-') ($(settings get global private_dns_specifier 2>/dev/null || echo '-'))"

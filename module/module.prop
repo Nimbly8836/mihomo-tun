@@ -1,6 +1,6 @@
 id=mihomo_tun
 name=Mihomo TUN
-version=v1.2.2
-versionCode=9
+version=v1.2.3
+versionCode=10
 author=mihomo-tun
 description=极简 Root 级 mihomo 透明代理：多订阅与本地手写配置管理 · 运行时行为覆盖 · 默认内置离线 FlDash · shadcn/ui WebUI · 分应用 · 热点共享 · 零延迟切网恢复
