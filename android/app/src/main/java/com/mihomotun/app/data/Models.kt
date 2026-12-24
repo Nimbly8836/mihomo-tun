@@ -151,7 +151,8 @@ data class ProxyProviderInfo(
     val vehicleType: String,
     val count: Int,
     val updatedAt: String = "",
-    val traffic: TrafficInfo? = null
+    val traffic: TrafficInfo? = null,
+    val proxyNames: List<String> = emptyList()
 )
 
 data class ProxiesSnapshot(

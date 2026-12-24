@@ -320,11 +320,12 @@ private fun MihomoAppShell(
                                 state = state,
                                 isDark = isDark,
                                 onRefresh = { viewModel.loadProxies() },
-                                onSelectGroupTab = { viewModel.selectGroupTab(it) },
                                 onSelectNode = { g, n -> viewModel.selectProxyNode(g, n) },
+                                onUnfixGroup = { viewModel.unfixGroup(it) },
                                 onTestGroup = { viewModel.testGroupDelay(it) },
                                 onTestNode = { viewModel.testSingleNodeDelay(it) },
-                                onUpdateProvider = { viewModel.updateProxyProvider(it) }
+                                onUpdateProvider = { viewModel.updateProxyProvider(it) },
+                                onUpdateAllProviders = { viewModel.updateAllProxyProviders() }
                             )
 
                             AppTab.PROFILES -> ProfilesScreen(

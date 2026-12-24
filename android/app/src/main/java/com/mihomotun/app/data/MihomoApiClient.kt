@@ -149,6 +149,13 @@ object MihomoApiClient {
                     continue
                 }
                 val pArr = item.optJSONArray("proxies")
+                val pNames = ArrayList<String>(pArr?.length() ?: 0)
+                if (pArr != null) {
+                    for (i in 0 until pArr.length()) {
+                        val pn = pArr.optJSONObject(i)?.optString("name", "").orEmpty()
+                        if (pn.isNotEmpty()) pNames += pn
+                    }
+                }
                 val subInfoObj = item.optJSONObject("subscriptionInfo")
                 val traffic = if (subInfoObj != null) {
                     TrafficInfo(
@@ -163,7 +170,8 @@ object MihomoApiClient {
                     vehicleType = vType,
                     count = pArr?.length() ?: 0,
                     updatedAt = item.optString("updatedAt", ""),
-                    traffic = traffic
+                    traffic = traffic,
+                    proxyNames = pNames
                 )
             }
         }

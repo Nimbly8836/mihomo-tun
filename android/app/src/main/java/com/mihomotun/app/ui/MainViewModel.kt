@@ -414,6 +414,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun unfixGroup(group: String) {
+        val info = _state.value.info
+        if (!info.running) return
+        viewModelScope.launch {
+            val ok = runCatching { MihomoApiClient.unfixGroup(info.port, info.secret, group) }.getOrDefault(false)
+            if (ok) {
+                showBanner("「$group」已恢复自动选择", type = BannerType.SUCCESS, autoDismissMs = 1600L)
+                loadProxies(silent = true)
+            } else {
+                showBanner("恢复自动失败", group, BannerType.ERROR)
+            }
+        }
+    }
+
     fun updateProxyProvider(providerName: String) {
         val info = _state.value.info
         if (!info.running || providerName in _state.value.updatingProviders) return
@@ -430,6 +444,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } finally {
                 _state.update { it.copy(updatingProviders = it.updatingProviders - providerName) }
+            }
+        }
+    }
+
+    fun updateAllProxyProviders() {
+        val info = _state.value.info
+        val providers = _state.value.proxies.providers.filter { it.vehicleType.equals("HTTP", ignoreCase = true) }
+        if (!info.running || providers.isEmpty()) return
+        viewModelScope.launch {
+            val names = providers.map { it.name }.toSet()
+            _state.update { it.copy(updatingProviders = it.updatingProviders + names) }
+            showBanner("正在更新全部 ${providers.size} 个提供者…", type = BannerType.LOADING)
+            var okCnt = 0
+            try {
+                for (pv in providers) {
+                    if (MihomoApiClient.updateProxyProvider(info.port, info.secret, pv.name)) {
+                        okCnt++
+                    }
+                    _state.update { it.copy(updatingProviders = it.updatingProviders - pv.name) }
+                }
+                showBanner("提供者更新完成", "成功 $okCnt / ${providers.size}", BannerType.SUCCESS)
+                loadProxies(silent = true)
+            } finally {
+                _state.update { it.copy(updatingProviders = it.updatingProviders - names) }
             }
         }
     }

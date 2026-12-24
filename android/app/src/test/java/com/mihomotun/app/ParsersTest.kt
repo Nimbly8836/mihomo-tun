@@ -159,6 +159,7 @@ class ParsersTest {
         assertEquals(1, snap.providers.size)
         assertEquals("ProviderA", snap.providers[0].name)
         assertEquals(2, snap.providers[0].count)
+        assertEquals(listOf("HK-01", "JP-01"), snap.providers[0].proxyNames)
         assertEquals(300L, snap.providers[0].traffic?.used)
     }
 
