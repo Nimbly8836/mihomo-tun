@@ -361,7 +361,13 @@ private fun MihomoAppShell(
 
                             AppTab.OPS -> OpsScreen(
                                 state = state,
+                                isDark = isDark,
                                 onRefresh = { silent -> viewModel.loadOps(silent) },
+                                onRefreshPower = { viewModel.refreshPowerSample(false) },
+                                onStartPowerSession = { viewModel.startPowerSession() },
+                                onFinishPowerSession = { viewModel.finishPowerSession() },
+                                onCancelPowerSession = { viewModel.cancelPowerSession() },
+                                onClearPowerHistory = { viewModel.clearPowerHistory() },
                                 onUpdateCore = { viewModel.updateCoreOnline() },
                                 onCleanupRoutes = { viewModel.cleanupRoutes() },
                                 onClearLogs = { viewModel.clearLogs() },

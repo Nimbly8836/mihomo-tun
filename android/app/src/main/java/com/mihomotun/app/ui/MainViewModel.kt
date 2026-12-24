@@ -1,6 +1,7 @@
 package com.mihomotun.app.ui
 
 import android.app.Application
+import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import androidx.lifecycle.AndroidViewModel
@@ -9,6 +10,9 @@ import com.mihomotun.app.data.InstalledApp
 import com.mihomotun.app.data.LiveTelemetry
 import com.mihomotun.app.data.MihomoApiClient
 import com.mihomotun.app.data.PerAppMode
+import com.mihomotun.app.data.PowerAnalytics
+import com.mihomotun.app.data.PowerReport
+import com.mihomotun.app.data.PowerSample
 import com.mihomotun.app.data.ProfileItem
 import com.mihomotun.app.data.ProxiesSnapshot
 import com.mihomotun.app.data.ProxyMode
@@ -16,6 +20,8 @@ import com.mihomotun.app.data.RootBridge
 import com.mihomotun.app.data.RuntimeOverrides
 import com.mihomotun.app.data.SystemInfo
 import com.mihomotun.app.data.TetherMode
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -76,12 +82,16 @@ data class MainUiState(
     val selectedPackages: Set<String> = emptySet(),
     val pinnedSelectedOrder: Set<String> = emptySet(),
 
-    // Ops
+    // Ops & Power Telemetry
     val opsLoading: Boolean = false,
     val diagText: String = "",
     val logsText: String = "",
     val coreUpdating: Boolean = false,
-    val coreUpdateMsg: String = ""
+    val coreUpdateMsg: String = "",
+    val powerSampling: Boolean = false,
+    val powerCurrent: PowerSample? = null,
+    val powerBaseline: PowerSample? = null,
+    val powerHistory: List<PowerReport> = emptyList()
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -93,7 +103,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var memoryJob: Job? = null
     private var telemetryTarget: Pair<Int, String>? = null
 
+    private val powerPrefs by lazy {
+        getApplication<Application>().getSharedPreferences("mihomo_power_prefs", Context.MODE_PRIVATE)
+    }
+
     init {
+        loadPersistedPowerState()
         bootstrap()
     }
 
@@ -751,14 +766,153 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _state.update { it.copy(opsLoading = true) }
             try {
+                val info = _state.value.info
                 val diag = RootBridge.getDiag()
                 val logs = RootBridge.getLogs()
-                _state.update { it.copy(opsLoading = false, diagText = diag, logsText = logs) }
-                if (!silent) showBanner("诊断与日志已刷新", type = BannerType.SUCCESS, autoDismissMs = 1600L)
+                val sample = runCatching {
+                    RootBridge.readPowerSample(info.running, if (info.running) info.mode.wire else "off")
+                }.getOrNull()
+                _state.update {
+                    it.copy(
+                        opsLoading = false,
+                        diagText = diag,
+                        logsText = logs,
+                        powerCurrent = sample ?: it.powerCurrent
+                    )
+                }
+                if (sample != null) reconcileBaselineReboot(sample)
+                if (!silent) showBanner("运维数据已刷新", type = BannerType.SUCCESS, autoDismissMs = 1600L)
             } catch (_: Throwable) {
                 _state.update { it.copy(opsLoading = false) }
             }
         }
+    }
+
+    private fun loadPersistedPowerState() {
+        val baseRaw = powerPrefs.getString("baseline", null)
+        val base = baseRaw?.let { runCatching { PowerSample.fromJson(JSONObject(it)) }.getOrNull() }
+        val histRaw = powerPrefs.getString("history", null)
+        val hist = histRaw?.let { raw ->
+            runCatching {
+                val arr = JSONArray(raw)
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        arr.optJSONObject(i)?.let { add(PowerReport.fromJson(it)) }
+                    }
+                }
+            }.getOrDefault(emptyList())
+        }.orEmpty()
+        _state.update { it.copy(powerBaseline = base, powerHistory = hist) }
+    }
+
+    private fun persistPowerBaseline(sample: PowerSample?) {
+        powerPrefs.edit().apply {
+            if (sample == null) remove("baseline") else putString("baseline", sample.toJson().toString())
+        }.apply()
+    }
+
+    private fun persistPowerHistory(list: List<PowerReport>) {
+        val arr = JSONArray()
+        list.take(5).forEach { arr.put(it.toJson()) }
+        powerPrefs.edit().putString("history", arr.toString()).apply()
+    }
+
+    private fun reconcileBaselineReboot(current: PowerSample) {
+        val base = _state.value.powerBaseline ?: return
+        if (current.elapsedRealtimeMs < base.elapsedRealtimeMs) {
+            persistPowerBaseline(null)
+            _state.update { it.copy(powerBaseline = null) }
+            showBanner("检测到手机重启", "已清除上次未完成的功耗测算基线", BannerType.INFO)
+        }
+    }
+
+    fun refreshPowerSample(silent: Boolean = false) {
+        viewModelScope.launch {
+            _state.update { it.copy(powerSampling = true) }
+            try {
+                val info = _state.value.info
+                val sample = RootBridge.readPowerSample(info.running, if (info.running) info.mode.wire else "off")
+                _state.update { it.copy(powerSampling = false, powerCurrent = sample) }
+                reconcileBaselineReboot(sample)
+                if (!silent) showBanner("实时功耗已采样", type = BannerType.SUCCESS, autoDismissMs = 1500L)
+            } catch (e: Throwable) {
+                _state.update { it.copy(powerSampling = false) }
+                if (!silent) showBanner("采样失败", e.message, BannerType.ERROR)
+            }
+        }
+    }
+
+    fun startPowerSession() {
+        viewModelScope.launch {
+            _state.update { it.copy(powerSampling = true) }
+            try {
+                val info = RootBridge.getInfo()
+                val sample = RootBridge.readPowerSample(info.running, if (info.running) info.mode.wire else "off")
+                persistPowerBaseline(sample)
+                _state.update {
+                    it.copy(
+                        info = info,
+                        powerSampling = false,
+                        powerCurrent = sample,
+                        powerBaseline = sample
+                    )
+                }
+                if (sample.isCharging) {
+                    showBanner("已开始记录（当前充电中）", "拔掉充电线后测待机耗电最准确", BannerType.WARNING, 3500L)
+                } else {
+                    showBanner("功耗记录已开始", "锁屏静置 30~120 分钟后回来点「结束并计算」即可", BannerType.SUCCESS, 3500L)
+                }
+            } catch (e: Throwable) {
+                _state.update { it.copy(powerSampling = false) }
+                showBanner("开始记录失败", e.message, BannerType.ERROR)
+            }
+        }
+    }
+
+    fun finishPowerSession() {
+        val base = _state.value.powerBaseline ?: return
+        viewModelScope.launch {
+            _state.update { it.copy(powerSampling = true) }
+            try {
+                val info = RootBridge.getInfo()
+                val end = RootBridge.readPowerSample(info.running, if (info.running) info.mode.wire else "off")
+                if (end.elapsedRealtimeMs < base.elapsedRealtimeMs) {
+                    persistPowerBaseline(null)
+                    _state.update { it.copy(powerSampling = false, powerBaseline = null, powerCurrent = end) }
+                    showBanner("期间手机重启过，无法生成报告", type = BannerType.WARNING)
+                    return@launch
+                }
+                val report = PowerAnalytics.computeReport(base, end)
+                val nextHistory = (listOf(report) + _state.value.powerHistory).take(5)
+                persistPowerBaseline(null)
+                persistPowerHistory(nextHistory)
+                _state.update {
+                    it.copy(
+                        info = info,
+                        powerSampling = false,
+                        powerCurrent = end,
+                        powerBaseline = null,
+                        powerHistory = nextHistory
+                    )
+                }
+                showBanner("功耗测算报告已生成", report.hint, BannerType.SUCCESS, 3500L)
+            } catch (e: Throwable) {
+                _state.update { it.copy(powerSampling = false) }
+                showBanner("结束测算失败", e.message, BannerType.ERROR)
+            }
+        }
+    }
+
+    fun cancelPowerSession() {
+        persistPowerBaseline(null)
+        _state.update { it.copy(powerBaseline = null) }
+        showBanner("已取消本次功耗记录", type = BannerType.INFO, autoDismissMs = 1800L)
+    }
+
+    fun clearPowerHistory() {
+        persistPowerHistory(emptyList())
+        _state.update { it.copy(powerHistory = emptyList()) }
+        showBanner("已清空历史测算记录", type = BannerType.SUCCESS, autoDismissMs = 1600L)
     }
 
     fun clearLogs() {

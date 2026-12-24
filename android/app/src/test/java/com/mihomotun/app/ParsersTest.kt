@@ -3,6 +3,9 @@ package com.mihomotun.app
 import com.mihomotun.app.data.Formatters
 import com.mihomotun.app.data.MihomoApiClient
 import com.mihomotun.app.data.PerAppMode
+import com.mihomotun.app.data.PowerAnalytics
+import com.mihomotun.app.data.PowerReport
+import com.mihomotun.app.data.PowerSample
 import com.mihomotun.app.data.ProxyMode
 import com.mihomotun.app.data.RootBridge
 import com.mihomotun.app.data.SystemInfo
@@ -179,6 +182,61 @@ class ParsersTest {
         assertEquals("512 B", Formatters.formatBytes(512))
         assertEquals("1.5 KB", Formatters.formatBytes(1536))
         assertEquals("2.0 MB/s", Formatters.formatSpeed(2L * 1024L * 1024L))
+        assertEquals("1h 20m", Formatters.formatDuration(4_800_000L))
         assertNull(Formatters.parseUserInfo(""))
+    }
+
+    @Test
+    fun parsePowerSample_andComputeReport_calculatesDrainSleepAndCpu() {
+        val rawStart = """
+            capacity=80
+            status=Discharging
+            charge_counter=4000000
+            current_now=-250000
+            voltage_now=4100000
+            temp=305
+            clk_tck=100
+            pid=12345
+            proc_stat=12345 (mihomo) S 1 12345 12345 0 -1 4194560 100 0 0 0 500 100 0 0 20 0 12 0 1000 0 0
+            VmRSS=32768
+            Threads=12
+            voluntary_ctxt_switches=1000
+            nonvoluntary_ctxt_switches=200
+        """.trimIndent()
+        val rawEnd = """
+            capacity=78
+            status=Discharging
+            charge_counter=3920000
+            current_now=-180000
+            voltage_now=4080000
+            temp=295
+            clk_tck=100
+            pid=12345
+            proc_stat=12345 (mihomo) S 1 12345 12345 0 -1 4194560 100 0 0 0 1100 220 0 0 20 0 12 0 1000 0 0
+            VmRSS=36864
+            Threads=12
+            voluntary_ctxt_switches=8200
+            nonvoluntary_ctxt_switches=200
+        """.trimIndent()
+
+        // 2 hours elapsed (7_200_000 ms), 20 minutes awake (1_200_000 ms) => 100 minutes deep sleep (83.3%)
+        val s1 = RootBridge.parsePowerSample(rawStart, 1_000_000L, 10_000L, 5_000L, true, "rule")
+        val s2 = RootBridge.parsePowerSample(rawEnd, 8_200_000L, 7_210_000L, 1_205_000L, true, "rule")
+
+        assertEquals(80, s1.batteryPct)
+        assertEquals(250.0, s1.currentMa, 0.1)
+        assertEquals(4100, s1.voltageMv)
+        assertEquals(30.5, s1.tempC, 0.01)
+        assertEquals(600L, s1.procCpuTicks)
+        assertEquals(s1, PowerSample.fromJson(s1.toJson()))
+
+        val report = PowerAnalytics.computeReport(s1, s2)
+        assertFalse(report.wasCharging)
+        assertEquals(80.0, report.drainMah!!, 0.1) // 4000 - 3920 mAh
+        assertEquals(40.0, report.avgCurrentMa!!, 0.1) // 80 mAh / 2 h = 40 mA
+        assertEquals(83.33, report.deepSleepPct, 0.1)
+        assertEquals(0.1, report.coreCpuPct!!, 0.01) // 720 ticks / 100 = 7.2s over 7200s = 0.1%
+        assertEquals(1.0, report.coreWakeupsPerSec!!, 0.05) // 7200 switches / 7200s = 1.0/s
+        assertEquals(report, PowerReport.fromJson(report.toJson()))
     }
 }

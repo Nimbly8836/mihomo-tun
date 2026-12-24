@@ -1,9 +1,11 @@
 package com.mihomotun.app.data
 
+import android.os.SystemClock
 import android.util.Base64
 import com.topjohnwu.superuser.Shell
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
 
 /**
  * Persistent Root shell controller powered by libsu.
@@ -247,4 +249,132 @@ object RootBridge {
     suspend fun cleanupRoutes(): String = exec("sh $CTL cleanup 2>&1")
     suspend fun startCoreUpdate() { exec("nohup sh $DIR/update_core.sh >/dev/null 2>&1 &") }
     suspend fun readCoreUpdateTail(): String = exec("tail -n 3 $DIR/logs/update.log 2>/dev/null")
+
+    // ---------- Power & Resource Telemetry ----------
+
+    suspend fun readPowerSample(coreRunning: Boolean, coreMode: String): PowerSample {
+        val script = """
+            B=""
+            for d in /sys/class/power_supply/battery /sys/class/power_supply/bms /sys/class/power_supply/*; do
+              [ -d "${'$'}d" ] || continue
+              if [ -f "${'$'}d/capacity" ] && [ -f "${'$'}d/status" ]; then
+                B="${'$'}d"
+                break
+              fi
+            done
+            if [ -n "${'$'}B" ]; then
+              printf 'capacity=%s\n' "$(cat "${'$'}B/capacity" 2>/dev/null)"
+              printf 'status=%s\n' "$(cat "${'$'}B/status" 2>/dev/null)"
+              printf 'charge_counter=%s\n' "$(cat "${'$'}B/charge_counter" 2>/dev/null)"
+              printf 'current_now=%s\n' "$(cat "${'$'}B/current_now" 2>/dev/null)"
+              printf 'voltage_now=%s\n' "$(cat "${'$'}B/voltage_now" 2>/dev/null)"
+              printf 'temp=%s\n' "$(cat "${'$'}B/temp" 2>/dev/null)"
+            fi
+            printf 'clk_tck=%s\n' "$(getconf CLK_TCK 2>/dev/null || echo 100)"
+            P="$(cat $DIR/run/mihomo.pid 2>/dev/null)"
+            if [ -z "${'$'}P" ] || [ ! -d "/proc/${'$'}P" ]; then
+              P="$(pidof mihomo 2>/dev/null | awk '{print ${'$'}1}')"
+            fi
+            printf 'pid=%s\n' "${'$'}P"
+            if [ -n "${'$'}P" ] && [ -r "/proc/${'$'}P/stat" ]; then
+              printf 'proc_stat=%s\n' "$(cat "/proc/${'$'}P/stat" 2>/dev/null)"
+              awk '/^(VmRSS|Threads|voluntary_ctxt_switches|nonvoluntary_ctxt_switches):/{gsub(/:/,"",${'$'}1); print ${'$'}1"=" ${'$'}2}' "/proc/${'$'}P/status" 2>/dev/null
+            fi
+        """.trimIndent()
+        val raw = exec(script)
+        return parsePowerSample(
+            raw = raw,
+            wallTimeMs = System.currentTimeMillis(),
+            elapsedRealtimeMs = SystemClock.elapsedRealtime(),
+            uptimeMs = SystemClock.uptimeMillis(),
+            coreRunning = coreRunning,
+            coreMode = coreMode
+        )
+    }
+
+    fun parsePowerSample(
+        raw: String,
+        wallTimeMs: Long,
+        elapsedRealtimeMs: Long,
+        uptimeMs: Long,
+        coreRunning: Boolean,
+        coreMode: String
+    ): PowerSample {
+        val kv = HashMap<String, String>()
+        for (line in raw.lineSequence()) {
+            val idx = line.indexOf('=')
+            if (idx > 0) kv[line.substring(0, idx).trim()] = line.substring(idx + 1).trim()
+        }
+
+        val capacity = kv["capacity"]?.toIntOrNull() ?: -1
+        val status = kv["status"].orEmpty()
+
+        // Normalize charge_counter to microAmp-hours (uAh):
+        // Android kernels report uAh (e.g. 4250000 for 4250 mAh), rare kernels report mAh (e.g. 4250).
+        val rawCc = kv["charge_counter"]?.toLongOrNull() ?: 0L
+        val chargeCounterUah = when {
+            rawCc <= 0L -> 0L
+            rawCc < 30_000L -> rawCc * 1000L
+            else -> rawCc
+        }
+
+        // Normalize current_now to mA magnitude:
+        // Most Qualcomm/MTK kernels report uA (e.g. -350000 or 350000 = 350 mA), some report mA (e.g. -350).
+        val rawCur = kv["current_now"]?.toLongOrNull() ?: 0L
+        val currentMa = if (abs(rawCur) > 20_000L) abs(rawCur) / 1000.0 else abs(rawCur).toDouble()
+
+        // Normalize voltage_now to mV (uV > 100_000, mV ~3500..4500)
+        val rawVol = kv["voltage_now"]?.toLongOrNull() ?: 0L
+        val voltageMv = when {
+            rawVol > 100_000L -> (rawVol / 1000L).toInt()
+            rawVol > 0L -> rawVol.toInt()
+            else -> 0
+        }
+
+        val rawTemp = kv["temp"]?.toDoubleOrNull() ?: 0.0
+        val tempC = if (rawTemp > 100.0) rawTemp / 10.0 else rawTemp
+
+        val pid = kv["pid"]?.toIntOrNull() ?: 0
+        val clkTck = (kv["clk_tck"]?.toIntOrNull() ?: 100).coerceAtLeast(1)
+
+        // Parse utime (field 14) + stime (field 15) safely after the last ") " in /proc/<pid>/stat
+        var procCpuTicks = 0L
+        val statLine = kv["proc_stat"].orEmpty()
+        val rparen = statLine.lastIndexOf(") ")
+        if (rparen >= 0) {
+            val fields = statLine.substring(rparen + 2).trim().split(Regex("\\s+"))
+            // fields[0] = state (orig 3) => orig 14 = index 11, orig 15 = index 12
+            if (fields.size > 12) {
+                val utime = fields[11].toLongOrNull() ?: 0L
+                val stime = fields[12].toLongOrNull() ?: 0L
+                procCpuTicks = utime + stime
+            }
+        }
+
+        val rssKb = kv["VmRSS"]?.toLongOrNull() ?: 0L
+        val threads = kv["Threads"]?.toIntOrNull() ?: 0
+        val volCtxt = kv["voluntary_ctxt_switches"]?.toLongOrNull() ?: 0L
+        val nonVolCtxt = kv["nonvoluntary_ctxt_switches"]?.toLongOrNull() ?: 0L
+
+        return PowerSample(
+            wallTimeMs = wallTimeMs,
+            elapsedRealtimeMs = elapsedRealtimeMs,
+            uptimeMs = uptimeMs,
+            batteryPct = capacity,
+            batteryStatus = status,
+            chargeCounterUah = chargeCounterUah,
+            currentMa = currentMa,
+            voltageMv = voltageMv,
+            tempC = tempC,
+            coreRunning = coreRunning || pid > 0,
+            coreMode = coreMode,
+            pid = pid,
+            rssKb = rssKb,
+            threads = threads,
+            procCpuTicks = procCpuTicks,
+            clkTck = clkTck,
+            volCtxtSwitches = volCtxt,
+            nonVolCtxtSwitches = nonVolCtxt
+        )
+    }
 }
