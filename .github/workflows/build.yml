@@ -47,12 +47,11 @@ jobs:
           ls module/webroot/assets/*.css >/dev/null
           test -x module/bin/mihomo
           test -f module/geo/geoip.metadb
-          test -f module/geo/geosite.dat
           test -f module/ui/fldash/index.html
           ls -la module/
 
-      - name: Package flashable zip
-        run: (cd module && zip -qr ../mihomo-tun.zip .)
+      - name: Package flashable zip (max compression)
+        run: (cd module && zip -9qr ../mihomo-tun.zip .)
 
       # Upload module/ directory directly so the downloaded artifact zip (mihomo-tun.zip)
       # has module.prop and META-INF at its root and can be flashed directly without double-unzip.

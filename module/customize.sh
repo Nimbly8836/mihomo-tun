@@ -42,9 +42,9 @@ if [ -f "$MODPATH/bin/mihomo" ]; then
 fi
 
 if [ -d "$MODPATH/geo" ]; then
-  ui_print "- 安装 geo 数据库"
-  cp -f "$MODPATH/geo/geoip.metadb" "$DIR/data/geoip.metadb" 2>/dev/null
-  cp -f "$MODPATH/geo/geosite.dat" "$DIR/data/geosite.dat" 2>/dev/null
+  ui_print "- 安装精简版 geoip 数据库（保留已有 geosite）"
+  [ -f "$MODPATH/geo/geoip.metadb" ] && cp -f "$MODPATH/geo/geoip.metadb" "$DIR/data/geoip.metadb" 2>/dev/null
+  [ -f "$MODPATH/geo/geosite.dat" ] && cp -f "$MODPATH/geo/geosite.dat" "$DIR/data/geosite.dat" 2>/dev/null
 fi
 
 if [ -d "$MODPATH/ui/fldash" ]; then

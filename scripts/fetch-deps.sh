@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Fetches mihomo (android-arm64-v8), geoip.metadb, geosite.dat, and offline FlDash dist.
+# Fetches slimmed module dependencies: mihomo (android-arm64-v8), geoip-lite.metadb (~400 KB),
+# and offline FlDash dist (without source maps). geosite.dat is omitted to save ~4.4 MB and
+# downloaded automatically by mihomo only if a user config actually uses GEOSITE rules.
 # Usage: bash scripts/fetch-deps.sh [mihomo-tag]
 set -euo pipefail
 
@@ -36,11 +38,10 @@ gunzip -c "$TMP/mihomo.gz" > "$ROOT/module/bin/mihomo"
 chmod 755 "$ROOT/module/bin/mihomo"
 printf '%s\n' "${VERSION#v}" > "$ROOT/module/core.version"
 
-echo "==> geo databases"
-for f in geoip.metadb geosite.dat; do
-  curl -fL --retry 3 -o "$ROOT/module/geo/$f" \
-    "$(gh_url "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/$f")"
-done
+echo "==> geoip-lite.metadb (slim offline geoip)"
+rm -f "$ROOT/module/geo/geosite.dat"
+curl -fL --retry 3 -o "$ROOT/module/geo/geoip.metadb" \
+  "$(gh_url "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip-lite.metadb")"
 
 echo "==> offline FlDash"
 curl -fL --retry 3 -o "$TMP/fldash.zip" \
@@ -58,5 +59,7 @@ else
   ls -la "$TMP/fldash_extract" >&2
   exit 1
 fi
+# Strip sourcemaps & redundant metadata to minimize module zip size
+find "$ROOT/module/ui/fldash" -type f \( -name '*.map' -o -name '.DS_Store' -o -name 'LICENSE*' -o -name '*.txt' \) -delete 2>/dev/null || true
 
-echo "done: mihomo ${VERSION} ($(du -h "$ROOT/module/bin/mihomo" | cut -f1)), geo + FlDash ready"
+echo "done: mihomo ${VERSION} ($(du -h "$ROOT/module/bin/mihomo" | cut -f1)), geoip-lite ($(du -h "$ROOT/module/geo/geoip.metadb" | cut -f1)) + FlDash ($(du -sh "$ROOT/module/ui/fldash" | cut -f1)) ready"
