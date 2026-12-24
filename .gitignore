@@ -6,6 +6,12 @@ module/core.version
 
 # Build artifacts
 *.zip
+*.apk
 dist/
 webui/node_modules/
+android/.gradle/
+android/local.properties
+android/build/
+android/app/build/
+android/release.jks
 .DS_Store
