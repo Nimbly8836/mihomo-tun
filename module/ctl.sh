@@ -40,7 +40,12 @@ RELOAD_CFG=$RUN_DIR/reload.yaml
 LOGF=$DIR/logs/core.log
 VAL_LOG=$DIR/logs/validate.log
 PIDF=$RUN_DIR/core.pid
+SUP_PIDF=$RUN_DIR/supervise.pid
 WATCH_PIDF=$RUN_DIR/netwatch.pid
+NETMON_PIDF=$RUN_DIR/netmon.pid
+NETMON_FIFO=$RUN_DIR/netmon.fifo
+NETMON_MODE_FILE=$RUN_DIR/netmon.mode
+STOPPING_FILE=$RUN_DIR/stopping
 LAST_UPLINK_FILE=$RUN_DIR/last_uplink
 TETHER_MODE_FILE=$DIR/tether_mode
 PERAPP_MODE_FILE=$DIR/perapp_mode
@@ -188,7 +193,7 @@ ov_get() {
       case "$_ov_v" in eth9|ccmni9) echo "$_ov_v" ;; *) echo "config" ;; esac ;;
     dns_mode)
       case "$_ov_v" in redir-host|fake-ip) echo "$_ov_v" ;; *) echo "config" ;; esac ;;
-    disable_mixed_port)
+    disable_mixed_port|power_save)
       case "$_ov_v" in true) echo "true" ;; *) echo "config" ;; esac ;;
     find_process_mode)
       case "$_ov_v" in strict|always|off) echo "$_ov_v" ;; *) echo "config" ;; esac ;;
@@ -199,7 +204,7 @@ ov_get() {
 }
 
 overrides_get() {
-  for _ok in ipv6 tun_stack strict_route tun_mtu tun_device dns_mode disable_mixed_port allow_lan tcp_concurrent unified_delay find_process_mode log_level; do
+  for _ok in ipv6 tun_stack strict_route tun_mtu tun_device dns_mode disable_mixed_port power_save allow_lan tcp_concurrent unified_delay find_process_mode log_level; do
     echo "${_ok}=$(ov_get "$_ok")"
   done
 }
@@ -215,7 +220,7 @@ overrides_active_count() {
         else if (k=="tun_mtu" && (v=="9000"||v=="1500"||v=="1400"||v=="1280")) seen[k]=1
         else if (k=="tun_device" && (v=="eth9"||v=="ccmni9")) seen[k]=1
         else if (k=="dns_mode" && (v=="redir-host"||v=="fake-ip")) seen[k]=1
-        else if (k=="disable_mixed_port" && v=="true") seen[k]=1
+        else if ((k=="disable_mixed_port"||k=="power_save") && v=="true") seen[k]=1
         else if (k=="find_process_mode" && (v=="strict"||v=="always"||v=="off")) seen[k]=1
         else if (k=="log_level" && (v=="silent"||v=="error"||v=="warning"||v=="info"||v=="debug")) seen[k]=1
       }
@@ -231,6 +236,7 @@ overrides_apply() {
   _old_ud="$(ov_get unified_delay)"
   _old_dmp="$(ov_get disable_mixed_port)"
   _old_dev="$(ov_get tun_device)"
+  _old_ps="$(ov_get power_save)"
   if [ -f "$OVERRIDES_FILE.new" ]; then
     if [ -f "$OVERRIDES_FILE" ]; then cp -f "$OVERRIDES_FILE" "$OVERRIDES_FILE.bak"; fi
     mv -f "$OVERRIDES_FILE.new" "$OVERRIDES_FILE"
@@ -239,11 +245,12 @@ overrides_apply() {
   _new_ud="$(ov_get unified_delay)"
   _new_dmp="$(ov_get disable_mixed_port)"
   _new_dev="$(ov_get tun_device)"
+  _new_ps="$(ov_get power_save)"
 
   # Fast path: if core is running and none of the reload-only keys changed (dns_mode / unified_delay /
-  # disable_mixed_port / tun_device) and no key was reverted to "config" with unknown original value,
-  # apply concrete overrides directly via PATCH /configs in ~100ms (zero provider re-downloads!).
-  if is_running && [ "$_old_dns" = "$_new_dns" ] && [ "$_old_ud" = "$_new_ud" ] && [ "$_old_dmp" = "$_new_dmp" ] && [ "$_old_dev" = "$_new_dev" ]; then
+  # disable_mixed_port / tun_device / power_save), apply concrete overrides directly via PATCH /configs
+  # in ~100ms (zero provider re-downloads!).
+  if is_running && [ "$_old_dns" = "$_new_dns" ] && [ "$_old_ud" = "$_new_ud" ] && [ "$_old_dmp" = "$_new_dmp" ] && [ "$_old_dev" = "$_new_dev" ] && [ "$_old_ps" = "$_new_ps" ]; then
     CAND="$RUN_DIR/runtime.ov.yaml"
     if build_runtime_cfg "$CAND" >/dev/null 2>&1; then
       _pj="$(awk '
@@ -498,6 +505,7 @@ build_runtime_cfg() {
   OV_TUN_DEVICE="$(ov_get tun_device)"
   OV_DNS_MODE="$(ov_get dns_mode)"
   OV_DISABLE_MIXED="$(ov_get disable_mixed_port)"
+  OV_POWER_SAVE="$(ov_get power_save)"
   OV_ALLOW_LAN="$(ov_get allow_lan)"
   OV_TCP_CONC="$(ov_get tcp_concurrent)"
   OV_UNIFIED_DELAY="$(ov_get unified_delay)"
@@ -534,6 +542,7 @@ build_runtime_cfg() {
     -v ov_tun_device="$OV_TUN_DEVICE" \
     -v ov_dns_mode="$OV_DNS_MODE" \
     -v ov_disable_mixed="$OV_DISABLE_MIXED" \
+    -v ov_power_save="$OV_POWER_SAVE" \
     -v ov_allow_lan="$OV_ALLOW_LAN" \
     -v ov_tcp_conc="$OV_TCP_CONC" \
     -v ov_unified_delay="$OV_UNIFIED_DELAY" \
@@ -593,9 +602,28 @@ build_runtime_cfg() {
         print "port: 0"
         print "socks-port: 0"
       }
-      in_tun = 0; in_dns = 0; skip_uid = 0
+      in_tun = 0; in_dns = 0; in_ps_sec = 0; skip_uid = 0
       t_en=0; t_ar=0; t_ad=0; t_dev=0; t_dns=0; t_stk=0; t_sr=0; t_mtu=0; t_ind="  "; t_ind_set=0
       d_en=0; d_ns=0; d_mode=0; d_ind="  "; d_ind_set=0
+    }
+    function apply_power_save_line(s,    pre, rest, num_s, num_v, out_s) {
+      gsub(/lazy:[[:space:]]*false/, "lazy: true", s)
+      # Clamp short health-check / provider intervals (< 1800s) to 1800s without touching keep-alive-interval
+      out_s = ""
+      while (match(s, /(^|[[:space:],{])interval:[[:space:]]*[0-9]+/)) {
+        pre = substr(s, 1, RSTART - 1)
+        tok = substr(s, RSTART, RLENGTH)
+        rest = substr(s, RSTART + RLENGTH)
+        num_s = tok
+        sub(/^.*interval:[[:space:]]*/, "", num_s)
+        num_v = num_s + 0
+        if (num_v > 0 && num_v < 1800) {
+          sub(/[0-9]+$/, "1800", tok)
+        }
+        out_s = out_s pre tok
+        s = rest
+      }
+      return out_s s
     }
     {
       line = $0
@@ -683,11 +711,21 @@ build_runtime_cfg() {
 
       if (has_tun == 1 && line ~ /^tun:/) {
         print (line ~ /\{\}/ ? "tun:" : line)
-        in_tun = 1; next
+        in_tun = 1; in_ps_sec = 0; next
       }
       if (has_dns == 1 && line ~ /^dns:/) {
         print (line ~ /\{\}/ ? "dns:" : line)
-        in_dns = 1; next
+        in_dns = 1; in_ps_sec = 0; next
+      }
+      if (line ~ /^(proxy-groups|proxy-providers|rule-providers):[[:space:]]*(#.*)?$/) {
+        in_ps_sec = 1
+        print line; next
+      }
+      if (line ~ /^[^[:space:]#]/) {
+        in_ps_sec = 0
+      }
+      if (ov_power_save == "true" && in_ps_sec == 1) {
+        line = apply_power_save_line(line)
       }
       print line
     }
@@ -1307,15 +1345,76 @@ rebind_uplink() {
 }
 
 stop_netwatch() {
+  if [ -f "$NETMON_PIDF" ]; then
+    NP=$(cat "$NETMON_PIDF" 2>/dev/null)
+    [ -n "$NP" ] && kill -TERM "$NP" 2>/dev/null
+    rm -f "$NETMON_PIDF"
+  fi
   if [ -f "$WATCH_PIDF" ]; then
     WP=$(cat "$WATCH_PIDF" 2>/dev/null)
     [ -n "$WP" ] && kill -TERM "$WP" 2>/dev/null
     rm -f "$WATCH_PIDF"
   fi
+  rm -f "$NETMON_FIFO" "$NETMON_MODE_FILE"
 }
 
+rotate_log_if_large() {
+  log_size=$(wc -c < "$LOGF" 2>/dev/null | tr -d ' ')
+  case "$log_size" in ''|*[!0-9]*) log_size=0 ;; esac
+  if [ "$log_size" -gt 10485760 ]; then
+    cp -f "$LOGF" "$LOGF.old" 2>/dev/null
+    : > "$LOGF"
+  fi
+}
+
+netwatch_check_once() {
+  is_running || return 1
+  rotate_log_if_large
+  r4="$(ip rule show 2>/dev/null)"
+  r6="$(ip -6 rule show 2>/dev/null)"
+  cur_if="$(default_uplink_from_rules "$r4" "$r6")"
+
+  cur_tether="$(tether_mode)|$(tether_ifaces_from_rules "$r4" "$r6" | tr '\n' ',')"
+  if [ "$cur_tether" != "$prev_tether" ]; then
+    prev_tether="$cur_tether"
+    sync_tether
+  fi
+
+  cur_probe="${cur_if}|$(standby_probe_marks_from_rules "$cur_if" "$r4" "$r6" | tr '\n' ',')"
+  if [ "$cur_probe" != "$prev_probe" ]; then
+    prev_probe="$cur_probe"
+    sync_netprobe "$cur_if" "$r4" "$r6"
+  fi
+
+  cur_ip="$(iface_addr_token "$cur_if")"
+  if [ -z "$cur_if" ] || [ -z "$cur_ip" ]; then
+    link_dropped=1
+    return 0
+  fi
+
+  if [ "$cur_if" != "$prev_if" ] || [ "$cur_ip" != "$prev_ip" ] || [ "$link_dropped" -eq 1 ]; then
+    sleep 0.5
+    r4="$(ip rule show 2>/dev/null)"
+    r6="$(ip -6 rule show 2>/dev/null)"
+    cur_if="$(default_uplink_from_rules "$r4" "$r6")"
+    cur_ip="$(iface_addr_token "$cur_if")"
+    [ -n "$cur_if" ] && [ -n "$cur_ip" ] || return 0
+    link_dropped=0; prev_if="$cur_if"; prev_ip="$cur_ip"
+    has_self_bypass "$r4" "$r6" || { sync_self_bypass; r4="$(ip rule show 2>/dev/null)"; r6="$(ip -6 rule show 2>/dev/null)"; }
+    sync_netprobe "$cur_if" "$r4" "$r6"
+    live_cfg="$(raw_http GET /configs "")"
+    use_mark=0
+    mark_routing_ready "$live_cfg" "$r4" "$r6" && use_mark=1
+    rebind_uplink "$cur_if" "$cur_ip" "$live_cfg" "handoff" "$use_mark"
+  fi
+  return 0
+}
+
+# Zero-wakeup event-driven Netlink watcher (`ip monitor rule addr route`).
+# Blocks silently in kernel recvmsg() with 0 CPU, 0 forks, and 0 wakeups when idle,
+# letting Android enter full Deep Sleep while reacting in <10ms on real network changes.
 netwatch_loop() {
-  sleep 2
+  sleep 1
   r4="$(ip rule show 2>/dev/null)"
   r6="$(ip -6 rule show 2>/dev/null)"
   prev_if="$(default_uplink_from_rules "$r4" "$r6")"
@@ -1325,78 +1424,78 @@ netwatch_loop() {
   sync_tether
   prev_probe="${prev_if}|$(standby_probe_marks_from_rules "$prev_if" "$r4" "$r6" | tr '\n' ',')"
   sync_netprobe "$prev_if" "$r4" "$r6"
-  tick=0; offline_ticks=0; link_dropped=0
-  while is_running; do
-    sleep 1
-    tick=$((tick+1))
-    if [ $((tick % 60)) -eq 0 ]; then
-      log_size=$(wc -c < "$LOGF" 2>/dev/null | tr -d ' ')
-      case "$log_size" in ''|*[!0-9]*) log_size=0 ;; esac
-      if [ "$log_size" -gt 10485760 ]; then
-        cp -f "$LOGF" "$LOGF.old" 2>/dev/null
-        : > "$LOGF"
-      fi
-    fi
-    r4="$(ip rule show 2>/dev/null)"
-    r6=""
-    cur_if="$(default_uplink_from_rules "$r4" "")"
-    if [ -z "$cur_if" ]; then
-      r6="$(ip -6 rule show 2>/dev/null)"
-      cur_if="$(default_uplink_from_rules "$r4" "$r6")"
-    fi
-    if [ $((tick % 2)) -eq 0 ]; then
-      [ -n "$r6" ] || r6="$(ip -6 rule show 2>/dev/null)"
-      cur_tether="$(tether_mode)|$(tether_ifaces_from_rules "$r4" "$r6" | tr '\n' ',')"
-      if [ "$cur_tether" != "$prev_tether" ]; then
-        prev_tether="$cur_tether"
-        sync_tether
-      fi
-      cur_probe="${cur_if}|$(standby_probe_marks_from_rules "$cur_if" "$r4" "$r6" | tr '\n' ',')"
-      if [ "$cur_probe" != "$prev_probe" ]; then
-        prev_probe="$cur_probe"
-        sync_netprobe "$cur_if" "$r4" "$r6"
-      fi
-    fi
-    cur_ip="$(iface_addr_token "$cur_if")"
-    if [ -z "$cur_if" ] || [ -z "$cur_ip" ]; then
-      offline_ticks=$((offline_ticks+1))
-      [ "$offline_ticks" -ge 3 ] && link_dropped=1
-      continue
-    fi
-    offline_ticks=0
-    if [ "$cur_if" != "$prev_if" ] || [ "$cur_ip" != "$prev_ip" ] || [ "$link_dropped" -eq 1 ]; then
-      sleep 1
-      r4="$(ip rule show 2>/dev/null)"
-      r6="$(ip -6 rule show 2>/dev/null)"
-      cur_if="$(default_uplink_from_rules "$r4" "$r6")"
-      cur_ip="$(iface_addr_token "$cur_if")"
-      [ -n "$cur_if" ] && [ -n "$cur_ip" ] || continue
-      link_dropped=0; prev_if="$cur_if"; prev_ip="$cur_ip"
-      has_self_bypass "$r4" "$r6" || { sync_self_bypass; r4="$(ip rule show 2>/dev/null)"; r6="$(ip -6 rule show 2>/dev/null)"; }
-      sync_netprobe "$cur_if" "$r4" "$r6"
-      live_cfg="$(raw_http GET /configs "")"
-      use_mark=0
-      mark_routing_ready "$live_cfg" "$r4" "$r6" && use_mark=1
-      rebind_uplink "$cur_if" "$cur_ip" "$live_cfg" "handoff" "$use_mark"
-    elif [ $((tick % 5)) -eq 0 ]; then
-      [ -n "$r6" ] || r6="$(ip -6 rule show 2>/dev/null)"
-      has_self_bypass "$r4" "$r6" || { sync_self_bypass; r4="$(ip rule show 2>/dev/null)"; r6="$(ip -6 rule show 2>/dev/null)"; }
-      live_cfg="$(raw_http GET /configs "")"
-      if printf '%s' "$live_cfg" | grep -q '"interface-name":'; then
-        live_if="$(printf '%s' "$live_cfg" | sed -n 's/.*"interface-name":"\([^"]*\)".*/\1/p')"
-        if mark_routing_ready "$live_cfg" "$r4" "$r6"; then
-          [ -n "$live_if" ] && rebind_uplink "$cur_if" "$cur_ip" "$live_cfg" "self-heal" 1
-        elif [ "$live_if" != "$cur_if" ]; then
-          rebind_uplink "$cur_if" "$cur_ip" "$live_cfg" "self-heal" 0
+  link_dropped=0
+
+  # Prefer kernel Netlink event stream over polling
+  if command -v mkfifo >/dev/null 2>&1; then
+    rm -f "$NETMON_FIFO"
+    if mkfifo "$NETMON_FIFO" 2>/dev/null; then
+      printf 'netlink\n' > "$NETMON_MODE_FILE"
+      _mon_start="$(date +%s 2>/dev/null || echo 0)"
+      (
+        ip monitor rule addr route 2>/dev/null
+      ) > "$NETMON_FIFO" &
+      echo $! > "$NETMON_PIDF"
+      _last_ev_sec=0
+      while IFS= read -r _ev; do
+        is_running || break
+        # Ignore self-generated rules/routes on TUN or table 2022 to avoid feedback loops
+        case "$_ev" in
+          *"table 2022"*|*"lookup 2022"*|*"198.18."*|"fdfe:dcba:"*|*"fdfe:dcba:"*|*"$TUN"*|*"8920:"*|*"8930:"*|*"8940:"*|*"8941:"*|*"8950:"*|*"8960:"*|*"9000:"*|*"9001:"*|*"9010:"*|*"9020:"*)
+            continue
+            ;;
+        esac
+        _now_sec="$(date +%s 2>/dev/null || echo 0)"
+        if [ "$link_dropped" -eq 0 ] && [ "$_now_sec" -gt 0 ] && [ $((_now_sec - _last_ev_sec)) -lt 1 ]; then
+          continue
         fi
+        _last_ev_sec="$_now_sec"
+        netwatch_check_once || break
+      done < "$NETMON_FIFO"
+      _mon_end="$(date +%s 2>/dev/null || echo 0)"
+      if [ -f "$NETMON_PIDF" ]; then
+        kill -TERM "$(cat "$NETMON_PIDF" 2>/dev/null)" 2>/dev/null || true
+        rm -f "$NETMON_PIDF"
+      fi
+      rm -f "$NETMON_FIFO"
+      # If core stopped normally, exit cleanly without entering fallback poll
+      is_running || { rm -f "$WATCH_PIDF" "$NETMON_MODE_FILE"; return 0; }
+      # Only fall back to low-power poll if ip monitor exited prematurely
+      if [ $((_mon_end - _mon_start)) -ge 5 ]; then
+        # Restart netlink watcher if it unexpectedly EOF'd after running fine
+        exec sh "$0" netwatch
       fi
     fi
+  fi
+
+  # Low-power fallback (only if device ip binary lacks `ip monitor`): 20s interval, zero idle curl
+  printf 'poll-20s\n' > "$NETMON_MODE_FILE"
+  echo "level=info msg=\"[netwatch] ip monitor unavailable; using 20s low-power fallback\"" >> "$LOGF"
+  while is_running; do
+    sleep 20
+    netwatch_check_once || break
   done
-  cleanup_tether
-  cleanup_ipv6
-  cleanup_rules
-  echo "level=warning msg=\"[netwatch] core exited unexpectedly; restored direct networking\"" >> "$LOGF"
-  rm -f "$WATCH_PIDF"
+  rm -f "$WATCH_PIDF" "$NETMON_MODE_FILE"
+}
+
+# Zero-CPU crash guard: blocks inside kernel wait4() until mihomo exits.
+# Restores direct networking immediately if mihomo crashes unexpectedly.
+supervise_core() {
+  _sc_cfg="$1"
+  cd "$DATA" || exit 1
+  "$BIN" -d "$DATA" -f "$_sc_cfg" >> "$LOGF" 2>&1 &
+  _cpid=$!
+  echo "$_cpid" > "$PIDF"
+  wait "$_cpid"
+  _rc=$?
+  if [ ! -f "$STOPPING_FILE" ]; then
+    stop_netwatch
+    cleanup_tether
+    cleanup_ipv6
+    cleanup_rules
+    echo "level=warning msg=\"[supervise] core exited unexpectedly (rc=$_rc); restored direct networking\"" >> "$LOGF"
+  fi
+  rm -f "$PIDF" "$SUP_PIDF"
 }
 
 start_netwatch() {
@@ -1464,7 +1563,7 @@ retry_failed_providers_bg() {
 
 start() {
   if is_running; then echo "already running"; return 0; fi
-  rm -f "$PIDF" "$RUN_DIR/paused"
+  rm -f "$PIDF" "$SUP_PIDF" "$STOPPING_FILE" "$RUN_DIR/paused"
   stop_netwatch
   refresh_runtime_vars
   cleanup_tether
@@ -1504,8 +1603,10 @@ start() {
     fi
   fi
 
-  nohup "$BIN" -d "$DATA" -f "$LAUNCH_CFG" >> "$LOGF" 2>&1 &
-  echo $! > "$PIDF"
+  nohup sh "$0" supervise "$LAUNCH_CFG" >/dev/null 2>&1 &
+  echo $! > "$SUP_PIDF"
+  _pw=0
+  while [ ! -s "$PIDF" ] && [ $_pw -lt 30 ]; do sleep 0.05; _pw=$((_pw+1)); done
 
   i=0
   while [ $i -lt 100 ]; do
@@ -1544,6 +1645,8 @@ start() {
 }
 
 stop() {
+  mkdir -p "$RUN_DIR" 2>/dev/null
+  : > "$STOPPING_FILE"
   stop_netwatch
   rm -f "$RUN_DIR/paused"
   if [ -f "$PIDF" ]; then
@@ -1554,11 +1657,16 @@ stop() {
     kill -9 "$P" 2>/dev/null
     rm -f "$PIDF"
   fi
+  if [ -f "$SUP_PIDF" ]; then
+    kill -TERM "$(cat "$SUP_PIDF" 2>/dev/null)" 2>/dev/null || true
+    rm -f "$SUP_PIDF"
+  fi
   pkill -TERM -f "$BIN" 2>/dev/null
   sleep 0.2
   cleanup_tether
   cleanup_ipv6
   cleanup_rules
+  rm -f "$STOPPING_FILE"
   echo "stopped"
 }
 
@@ -2167,6 +2275,7 @@ print_diag() {
     [ -n "$_prov_err" ] && echo "最近 Provider 异常: $_prov_err"
   fi
   echo "默认出口网卡: ${uplink:-无}"
+  echo "网络监听: $(cat "$NETMON_MODE_FILE" 2>/dev/null || echo '未启动')"
   echo "策略规则数 (table 2022): ${rules:-0} · 路由数: ${routes:-0}"
   echo "分应用模式: $(perapp_mode) ($(count_nonempty_lines "$PERAPP_PKGS_FILE") 个应用)"
   echo "热点共享: $(tether_mode) · 活动共享网卡: ${tifs:-无}"
@@ -2228,6 +2337,7 @@ case "$1" in
   sync_self_bypass) sync_self_bypass; echo "synced" ;;
   cleanup) stop_netwatch; cleanup_tether; cleanup_ipv6; cleanup_rules; echo "cleaned" ;;
   netwatch) netwatch_loop ;;
+  supervise) supervise_core "$2" ;;
   *)
     echo "usage: $0 {start|stop|restart|toggle|pause|resume|reload|mode <rule|global|direct>|check|status|info|profiles_list|profile_save_meta|profile_update|profile_update_all|profile_use|profile_apply_yaml|profile_delete|apps|diag|sync_tether|sync_ipv6|cleanup}"
     exit 1

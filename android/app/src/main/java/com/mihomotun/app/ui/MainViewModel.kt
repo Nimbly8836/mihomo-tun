@@ -867,6 +867,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         showBanner("已填入「银行防检测」预设", "点击下方「保存并应用」即刻生效", BannerType.INFO)
     }
 
+    fun applyPowerSavePreset() {
+        _state.update {
+            it.copy(
+                draftOverrides = it.draftOverrides.copy(
+                    powerSave = "true",
+                    logLevel = "warning",
+                    findProcessMode = "off",
+                    tunStack = "system"
+                )
+            )
+        }
+        showBanner("已填入「息屏省电」预设", "点击下方「保存并应用」生效（降低休眠唤醒）", BannerType.INFO)
+    }
+
     fun saveOverrides() {
         val target = _state.value.draftOverrides
         viewModelScope.launch {

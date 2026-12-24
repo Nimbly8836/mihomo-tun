@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.BatterySaver
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Refresh
@@ -75,6 +76,7 @@ fun SettingsScreen(
     onLoadOverrides: () -> Unit,
     onUpdateDraft: ((RuntimeOverrides) -> RuntimeOverrides) -> Unit,
     onApplyBankingPreset: () -> Unit,
+    onApplyPowerSavePreset: () -> Unit,
     onSaveOverrides: () -> Unit,
     onLoadApps: (Boolean) -> Unit,
     onSetPerAppMode: (PerAppMode) -> Unit,
@@ -120,6 +122,7 @@ fun SettingsScreen(
                 state = state,
                 onUpdateDraft = onUpdateDraft,
                 onApplyBankingPreset = onApplyBankingPreset,
+                onApplyPowerSavePreset = onApplyPowerSavePreset,
                 onSaveOverrides = onSaveOverrides
             )
         } else {
@@ -142,6 +145,7 @@ private fun OverridesSection(
     state: MainUiState,
     onUpdateDraft: ((RuntimeOverrides) -> RuntimeOverrides) -> Unit,
     onApplyBankingPreset: () -> Unit,
+    onApplyPowerSavePreset: () -> Unit,
     onSaveOverrides: () -> Unit
 ) {
     val ov = state.draftOverrides
@@ -209,6 +213,50 @@ private fun OverridesSection(
                             value = ov.disableMixedPort,
                             options = listOf("config" to "跟随配置", "true" to "强制关闭 (0)"),
                             onChange = { v -> onUpdateDraft { it.copy(disableMixedPort = v) } }
+                        )
+                    }
+                }
+            }
+
+            // Card 1.5: Standby Deep-Sleep Power Save
+            item {
+                Card(
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Outlined.BatterySaver, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                Text("息屏省电 / 防频繁唤醒", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            }
+                            FilledTonalButton(
+                                onClick = onApplyPowerSavePreset,
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Text("一键填入省电", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+
+                        OverrideRow(
+                            title = "订阅健康检查省电",
+                            desc = "强制 lazy: true 并将小于 30 分钟的测速/拉取间隔拉长至 1800s，减少息屏唤醒基带",
+                            value = ov.powerSave,
+                            options = listOf("config" to "跟随配置", "true" to "开启省电 (lazy+1800s)"),
+                            onChange = { v -> onUpdateDraft { it.copy(powerSave = v) } }
                         )
                     }
                 }

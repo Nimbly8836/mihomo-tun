@@ -214,6 +214,7 @@ object RootBridge {
             tunDevice = kv["tun_device"].orEmpty().ifBlank { "config" },
             dnsMode = kv["dns_mode"].orEmpty().ifBlank { "config" },
             disableMixedPort = kv["disable_mixed_port"].orEmpty().ifBlank { "config" },
+            powerSave = kv["power_save"].orEmpty().ifBlank { "config" },
             allowLan = kv["allow_lan"].orEmpty().ifBlank { "config" },
             tcpConcurrent = kv["tcp_concurrent"].orEmpty().ifBlank { "config" },
             unifiedDelay = kv["unified_delay"].orEmpty().ifBlank { "config" },
@@ -271,7 +272,7 @@ object RootBridge {
               printf 'temp=%s\n' "$(cat "${'$'}B/temp" 2>/dev/null)"
             fi
             printf 'clk_tck=%s\n' "$(getconf CLK_TCK 2>/dev/null || echo 100)"
-            P="$(cat $DIR/run/mihomo.pid 2>/dev/null)"
+            P="$(cat $DIR/run/core.pid 2>/dev/null)"
             if [ -z "${'$'}P" ] || [ ! -d "/proc/${'$'}P" ]; then
               P="$(pidof mihomo 2>/dev/null | awk '{print ${'$'}1}')"
             fi

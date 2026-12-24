@@ -354,4 +354,44 @@ grep -q '^  - MATCH,DIRECT$' "$SANDBOX/run/runtime.s8.yaml"
 ! grep -q $'\r' "$SANDBOX/run/runtime.s8.yaml"
 echo "  ok: FlDash auto-seed, CORS, BOM/CRLF, mips stack & toybox safety tests passed"
 
+echo "==> 9. Power-save override (lazy + interval clamp) & zero-polling netwatch guard"
+# Ensure netwatch uses event-driven ip monitor and does NOT run a 1-second busy polling loop
+grep -q 'ip monitor rule addr route' module/ctl.sh
+grep -q 'supervise_core()' module/ctl.sh
+cat > "$SANDBOX/data/config.yaml" <<'YAML'
+keep-alive-interval: 15
+proxy-providers:
+  sub1:
+    type: http
+    interval: 300
+    health-check:
+      enable: true
+      interval: 180
+      lazy: false
+proxy-groups:
+  - { name: Auto, type: url-test, interval: 120, lazy: false, proxies: [DIRECT] }
+  - name: SlowGroup
+    type: fallback
+    interval: 3600
+    proxies: [DIRECT]
+rules:
+  - MATCH,DIRECT
+YAML
+printf 'power_save=true\nlog_level=warning\n' > "$SANDBOX/overrides.conf"
+sh -eu -c '
+  . "'"$SANDBOX"'/lib.sh"
+  [ "$(ov_get power_save)" = "true" ]
+  [ "$(overrides_active_count)" = "2" ]
+  build_runtime_cfg "'"$SANDBOX"'/run/runtime.ps.yaml"
+'
+PS_OUT="$SANDBOX/run/runtime.ps.yaml"
+grep -q '^keep-alive-interval: 15$' "$PS_OUT"
+grep -q '    interval: 1800$' "$PS_OUT"
+grep -q '      interval: 1800$' "$PS_OUT"
+grep -q '      lazy: true$' "$PS_OUT"
+grep -q 'name: Auto, type: url-test, interval: 1800, lazy: true' "$PS_OUT"
+grep -q '    interval: 3600$' "$PS_OUT"
+! grep -q 'lazy: false' "$PS_OUT"
+echo "  ok: power-save override & zero-polling netwatch tests passed"
+
 echo "ALL TESTS PASSED!"

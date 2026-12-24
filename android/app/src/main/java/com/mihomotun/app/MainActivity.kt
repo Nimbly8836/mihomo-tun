@@ -401,6 +401,7 @@ private fun MihomoAppShell(
                                 onLoadOverrides = { viewModel.loadOverrides() },
                                 onUpdateDraft = { viewModel.updateDraftOverrides(it) },
                                 onApplyBankingPreset = { viewModel.applyBankingStealthPreset() },
+                                onApplyPowerSavePreset = { viewModel.applyPowerSavePreset() },
                                 onSaveOverrides = { viewModel.saveOverrides() },
                                 onLoadApps = { viewModel.loadInstalledApps(it) },
                                 onSetPerAppMode = { viewModel.setPerAppMode(it) },
