@@ -354,12 +354,16 @@ grep -q '^  - MATCH,DIRECT$' "$SANDBOX/run/runtime.s8.yaml"
 ! grep -q $'\r' "$SANDBOX/run/runtime.s8.yaml"
 echo "  ok: FlDash auto-seed, CORS, BOM/CRLF, mips stack & toybox safety tests passed"
 
-echo "==> 9. Power-save override (lazy + interval clamp) & zero-polling netwatch guard"
-# Ensure netwatch uses event-driven ip monitor and does NOT run a 1-second busy polling loop
-grep -q 'ip monitor rule addr route' module/ctl.sh
+echo "==> 9. Power-save & low-memory overrides (disable-keep-alive, memconservative, lazy+interval) & zero-polling netwatch guard"
+# Ensure netwatch uses event-driven ip monitor (rule+addr only, avoiding noisy IPv6 RA route churn)
+grep -q 'ip monitor rule addr' module/ctl.sh
+! grep -q 'ip monitor rule addr route' module/ctl.sh
 grep -q 'supervise_core()' module/ctl.sh
+grep -q 'GOMEMLIMIT=48MiB' module/ctl.sh
 cat > "$SANDBOX/data/config.yaml" <<'YAML'
 keep-alive-interval: 15
+disable-keep-alive: false
+geodata-loader: standard
 proxy-providers:
   sub1:
     type: http
@@ -377,14 +381,19 @@ proxy-groups:
 rules:
   - MATCH,DIRECT
 YAML
-printf 'power_save=true\nlog_level=warning\n' > "$SANDBOX/overrides.conf"
+printf 'power_save=true\nlow_memory=balanced\nlog_level=error\n' > "$SANDBOX/overrides.conf"
 sh -eu -c '
   . "'"$SANDBOX"'/lib.sh"
   [ "$(ov_get power_save)" = "true" ]
-  [ "$(overrides_active_count)" = "2" ]
+  [ "$(ov_get low_memory)" = "balanced" ]
+  [ "$(overrides_active_count)" = "3" ]
   build_runtime_cfg "'"$SANDBOX"'/run/runtime.ps.yaml"
 '
 PS_OUT="$SANDBOX/run/runtime.ps.yaml"
+grep -q '^disable-keep-alive: true$' "$PS_OUT"
+! grep -q '^disable-keep-alive: false$' "$PS_OUT"
+grep -q '^geodata-loader: memconservative$' "$PS_OUT"
+! grep -q '^geodata-loader: standard$' "$PS_OUT"
 grep -q '^keep-alive-interval: 15$' "$PS_OUT"
 grep -q '    interval: 1800$' "$PS_OUT"
 grep -q '      interval: 1800$' "$PS_OUT"
@@ -392,6 +401,6 @@ grep -q '      lazy: true$' "$PS_OUT"
 grep -q 'name: Auto, type: url-test, interval: 1800, lazy: true' "$PS_OUT"
 grep -q '    interval: 3600$' "$PS_OUT"
 ! grep -q 'lazy: false' "$PS_OUT"
-echo "  ok: power-save override & zero-polling netwatch tests passed"
+echo "  ok: power-save, low-memory & zero-polling netwatch tests passed"
 
 echo "ALL TESTS PASSED!"

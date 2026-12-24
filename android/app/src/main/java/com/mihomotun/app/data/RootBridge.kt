@@ -215,6 +215,7 @@ object RootBridge {
             dnsMode = kv["dns_mode"].orEmpty().ifBlank { "config" },
             disableMixedPort = kv["disable_mixed_port"].orEmpty().ifBlank { "config" },
             powerSave = kv["power_save"].orEmpty().ifBlank { "config" },
+            lowMemory = kv["low_memory"].orEmpty().ifBlank { "config" },
             allowLan = kv["allow_lan"].orEmpty().ifBlank { "config" },
             tcpConcurrent = kv["tcp_concurrent"].orEmpty().ifBlank { "config" },
             unifiedDelay = kv["unified_delay"].orEmpty().ifBlank { "config" },

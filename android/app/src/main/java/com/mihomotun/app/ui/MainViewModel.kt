@@ -872,13 +872,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 draftOverrides = it.draftOverrides.copy(
                     powerSave = "true",
-                    logLevel = "warning",
+                    lowMemory = "balanced",
+                    logLevel = "error",
                     findProcessMode = "off",
                     tunStack = "system"
                 )
             )
         }
-        showBanner("已填入「息屏省电」预设", "点击下方「保存并应用」生效（降低休眠唤醒）", BannerType.INFO)
+        showBanner("已填入「省电 + 低内存」预设", "点击下方「保存并应用」即刻生效", BannerType.INFO)
     }
 
     fun saveOverrides() {

@@ -195,6 +195,8 @@ ov_get() {
       case "$_ov_v" in redir-host|fake-ip) echo "$_ov_v" ;; *) echo "config" ;; esac ;;
     disable_mixed_port|power_save)
       case "$_ov_v" in true) echo "true" ;; *) echo "config" ;; esac ;;
+    low_memory)
+      case "$_ov_v" in balanced|strict) echo "$_ov_v" ;; *) echo "config" ;; esac ;;
     find_process_mode)
       case "$_ov_v" in strict|always|off) echo "$_ov_v" ;; *) echo "config" ;; esac ;;
     log_level)
@@ -204,7 +206,7 @@ ov_get() {
 }
 
 overrides_get() {
-  for _ok in ipv6 tun_stack strict_route tun_mtu tun_device dns_mode disable_mixed_port power_save allow_lan tcp_concurrent unified_delay find_process_mode log_level; do
+  for _ok in ipv6 tun_stack strict_route tun_mtu tun_device dns_mode disable_mixed_port power_save low_memory allow_lan tcp_concurrent unified_delay find_process_mode log_level; do
     echo "${_ok}=$(ov_get "$_ok")"
   done
 }
@@ -221,6 +223,7 @@ overrides_active_count() {
         else if (k=="tun_device" && (v=="eth9"||v=="ccmni9")) seen[k]=1
         else if (k=="dns_mode" && (v=="redir-host"||v=="fake-ip")) seen[k]=1
         else if ((k=="disable_mixed_port"||k=="power_save") && v=="true") seen[k]=1
+        else if (k=="low_memory" && (v=="balanced"||v=="strict")) seen[k]=1
         else if (k=="find_process_mode" && (v=="strict"||v=="always"||v=="off")) seen[k]=1
         else if (k=="log_level" && (v=="silent"||v=="error"||v=="warning"||v=="info"||v=="debug")) seen[k]=1
       }
@@ -237,6 +240,7 @@ overrides_apply() {
   _old_dmp="$(ov_get disable_mixed_port)"
   _old_dev="$(ov_get tun_device)"
   _old_ps="$(ov_get power_save)"
+  _old_lm="$(ov_get low_memory)"
   if [ -f "$OVERRIDES_FILE.new" ]; then
     if [ -f "$OVERRIDES_FILE" ]; then cp -f "$OVERRIDES_FILE" "$OVERRIDES_FILE.bak"; fi
     mv -f "$OVERRIDES_FILE.new" "$OVERRIDES_FILE"
@@ -246,11 +250,31 @@ overrides_apply() {
   _new_dmp="$(ov_get disable_mixed_port)"
   _new_dev="$(ov_get tun_device)"
   _new_ps="$(ov_get power_save)"
+  _new_lm="$(ov_get low_memory)"
+
+  # Process-level Go GC/memory env vars require a clean restart when changed while running.
+  if is_running && [ "$_old_lm" != "$_new_lm" ]; then
+    CAND="$RUN_DIR/runtime.lm.yaml"
+    if ! build_runtime_cfg "$CAND" || ! validate_runtime_cfg "$CAND"; then
+      rm -f "$CAND"
+      if [ -f "$OVERRIDES_FILE.bak" ]; then mv -f "$OVERRIDES_FILE.bak" "$OVERRIDES_FILE"; else rm -f "$OVERRIDES_FILE"; fi
+      return 1
+    fi
+    rm -f "$CAND"
+    stop >/dev/null
+    sleep 0.3
+    if ! start; then
+      if [ -f "$OVERRIDES_FILE.bak" ]; then mv -f "$OVERRIDES_FILE.bak" "$OVERRIDES_FILE"; else rm -f "$OVERRIDES_FILE"; fi
+      return 1
+    fi
+    rm -f "$OVERRIDES_FILE.bak"
+    return 0
+  fi
 
   # Fast path: if core is running and none of the reload-only keys changed (dns_mode / unified_delay /
-  # disable_mixed_port / tun_device / power_save), apply concrete overrides directly via PATCH /configs
-  # in ~100ms (zero provider re-downloads!).
-  if is_running && [ "$_old_dns" = "$_new_dns" ] && [ "$_old_ud" = "$_new_ud" ] && [ "$_old_dmp" = "$_new_dmp" ] && [ "$_old_dev" = "$_new_dev" ] && [ "$_old_ps" = "$_new_ps" ]; then
+  # disable_mixed_port / tun_device / power_save / low_memory), apply concrete overrides directly via
+  # PATCH /configs in ~100ms (zero provider re-downloads!).
+  if is_running && [ "$_old_dns" = "$_new_dns" ] && [ "$_old_ud" = "$_new_ud" ] && [ "$_old_dmp" = "$_new_dmp" ] && [ "$_old_dev" = "$_new_dev" ] && [ "$_old_ps" = "$_new_ps" ] && [ "$_old_lm" = "$_new_lm" ]; then
     CAND="$RUN_DIR/runtime.ov.yaml"
     if build_runtime_cfg "$CAND" >/dev/null 2>&1; then
       _pj="$(awk '
@@ -506,6 +530,7 @@ build_runtime_cfg() {
   OV_DNS_MODE="$(ov_get dns_mode)"
   OV_DISABLE_MIXED="$(ov_get disable_mixed_port)"
   OV_POWER_SAVE="$(ov_get power_save)"
+  OV_LOW_MEM="$(ov_get low_memory)"
   OV_ALLOW_LAN="$(ov_get allow_lan)"
   OV_TCP_CONC="$(ov_get tcp_concurrent)"
   OV_UNIFIED_DELAY="$(ov_get unified_delay)"
@@ -543,6 +568,7 @@ build_runtime_cfg() {
     -v ov_dns_mode="$OV_DNS_MODE" \
     -v ov_disable_mixed="$OV_DISABLE_MIXED" \
     -v ov_power_save="$OV_POWER_SAVE" \
+    -v ov_low_mem="$OV_LOW_MEM" \
     -v ov_allow_lan="$OV_ALLOW_LAN" \
     -v ov_tcp_conc="$OV_TCP_CONC" \
     -v ov_unified_delay="$OV_UNIFIED_DELAY" \
@@ -601,6 +627,12 @@ build_runtime_cfg() {
         print "mixed-port: 0"
         print "port: 0"
         print "socks-port: 0"
+      }
+      if (ov_power_save == "true") {
+        print "disable-keep-alive: true"
+      }
+      if (ov_low_mem != "config") {
+        print "geodata-loader: memconservative"
       }
       in_tun = 0; in_dns = 0; in_ps_sec = 0; skip_uid = 0
       t_en=0; t_ar=0; t_ad=0; t_dev=0; t_dns=0; t_stk=0; t_sr=0; t_mtu=0; t_ind="  "; t_ind_set=0
@@ -708,6 +740,8 @@ build_runtime_cfg() {
       if (ov_find_proc != "config" && line ~ /^find-process-mode:/) next
       if (ov_log_level != "config" && line ~ /^log-level:/) next
       if (ov_disable_mixed == "true" && line ~ /^(mixed-port|port|socks-port):/) next
+      if (ov_power_save == "true" && line ~ /^disable-keep-alive:/) next
+      if (ov_low_mem != "config" && line ~ /^geodata-loader:/) next
 
       if (has_tun == 1 && line ~ /^tun:/) {
         print (line ~ /\{\}/ ? "tun:" : line)
@@ -1433,7 +1467,7 @@ netwatch_loop() {
       printf 'netlink\n' > "$NETMON_MODE_FILE"
       _mon_start="$(date +%s 2>/dev/null || echo 0)"
       (
-        ip monitor rule addr route 2>/dev/null
+        ip monitor rule addr 2>/dev/null
       ) > "$NETMON_FIFO" &
       echo $! > "$NETMON_PIDF"
       _last_ev_sec=0
@@ -1483,6 +1517,14 @@ netwatch_loop() {
 supervise_core() {
   _sc_cfg="$1"
   cd "$DATA" || exit 1
+  case "$(ov_get low_memory)" in
+    balanced)
+      export GOGC=30 GOMEMLIMIT=48MiB GOMAXPROCS=2
+      ;;
+    strict)
+      export GOGC=20 GOMEMLIMIT=32MiB GOMAXPROCS=2
+      ;;
+  esac
   "$BIN" -d "$DATA" -f "$_sc_cfg" >> "$LOGF" 2>&1 &
   _cpid=$!
   echo "$_cpid" > "$PIDF"
@@ -2276,6 +2318,7 @@ print_diag() {
   fi
   echo "默认出口网卡: ${uplink:-无}"
   echo "网络监听: $(cat "$NETMON_MODE_FILE" 2>/dev/null || echo '未启动')"
+  echo "低内存模式: $(ov_get low_memory) · 省电模式: $(ov_get power_save)"
   echo "策略规则数 (table 2022): ${rules:-0} · 路由数: ${routes:-0}"
   echo "分应用模式: $(perapp_mode) ($(count_nonempty_lines "$PERAPP_PKGS_FILE") 个应用)"
   echo "热点共享: $(tether_mode) · 活动共享网卡: ${tifs:-无}"

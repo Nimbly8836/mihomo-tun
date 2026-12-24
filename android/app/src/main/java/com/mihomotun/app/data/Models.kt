@@ -101,6 +101,7 @@ data class RuntimeOverrides(
     val dnsMode: String = "config",
     val disableMixedPort: String = "config",
     val powerSave: String = "config",
+    val lowMemory: String = "config",
     val allowLan: String = "config",
     val tcpConcurrent: String = "config",
     val unifiedDelay: String = "config",
@@ -109,7 +110,7 @@ data class RuntimeOverrides(
 ) {
     fun activeCount(): Int = listOf(
         ipv6, tunStack, strictRoute, tunMtu, tunDevice, dnsMode,
-        disableMixedPort, powerSave, allowLan, tcpConcurrent, unifiedDelay,
+        disableMixedPort, powerSave, lowMemory, allowLan, tcpConcurrent, unifiedDelay,
         findProcessMode, logLevel
     ).count { it != "config" }
 
@@ -122,6 +123,7 @@ data class RuntimeOverrides(
         appendLine("dns_mode=$dnsMode")
         appendLine("disable_mixed_port=$disableMixedPort")
         appendLine("power_save=$powerSave")
+        appendLine("low_memory=$lowMemory")
         appendLine("allow_lan=$allowLan")
         appendLine("tcp_concurrent=$tcpConcurrent")
         appendLine("unified_delay=$unifiedDelay")

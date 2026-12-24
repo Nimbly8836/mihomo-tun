@@ -240,7 +240,7 @@ private fun OverridesSection(
                                 modifier = Modifier.weight(1f)
                             ) {
                                 Icon(Icons.Outlined.BatterySaver, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                                Text("息屏省电 / 防频繁唤醒", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                Text("息屏省电 / 低内存优化", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                             }
                             FilledTonalButton(
                                 onClick = onApplyPowerSavePreset,
@@ -252,11 +252,19 @@ private fun OverridesSection(
                         }
 
                         OverrideRow(
-                            title = "订阅健康检查省电",
-                            desc = "强制 lazy: true 并将小于 30 分钟的测速/拉取间隔拉长至 1800s，减少息屏唤醒基带",
+                            title = "防基带唤醒 (KeepAlive + 测速)",
+                            desc = "关闭空闲 TCP 心跳（disable-keep-alive），强制 lazy: true 且健康检查间隔 ≥ 1800s",
                             value = ov.powerSave,
-                            options = listOf("config" to "跟随配置", "true" to "开启省电 (lazy+1800s)"),
+                            options = listOf("config" to "跟随配置", "true" to "开启防唤醒"),
                             onChange = { v -> onUpdateDraft { it.copy(powerSave = v) } }
+                        )
+
+                        OverrideRow(
+                            title = "低内存限制 (Go GC + 2 核)",
+                            desc = "通过 GOMEMLIMIT + memconservative 压低常驻内存，限 2 核减少超大核唤醒（切换会自动重启内核）",
+                            value = ov.lowMemory,
+                            options = listOf("config" to "跟随", "balanced" to "均衡 48MB", "strict" to "极限 32MB"),
+                            onChange = { v -> onUpdateDraft { it.copy(lowMemory = v) } }
                         )
                     }
                 }

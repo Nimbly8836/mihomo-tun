@@ -112,6 +112,7 @@ class ParsersTest {
             dns_mode=redir-host
             disable_mixed_port=true
             power_save=true
+            low_memory=balanced
             allow_lan=false
             tcp_concurrent=true
             unified_delay=true
@@ -120,11 +121,12 @@ class ParsersTest {
         """.trimIndent()
 
         val ov = RootBridge.parseOverrides(raw)
-        assertEquals(12, ov.activeCount())
+        assertEquals(13, ov.activeCount())
         assertEquals("eth9", ov.tunDevice)
         assertEquals("redir-host", ov.dnsMode)
         assertEquals("true", ov.disableMixedPort)
         assertEquals("true", ov.powerSave)
+        assertEquals("balanced", ov.lowMemory)
 
         val reparsed = RootBridge.parseOverrides(ov.toConfString())
         assertEquals(ov, reparsed)
