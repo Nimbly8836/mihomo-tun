@@ -6,6 +6,8 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.mihomotun.app.BuildConfig
+import com.mihomotun.app.data.AppUpdater
 import com.mihomotun.app.data.InstalledApp
 import com.mihomotun.app.data.LiveTelemetry
 import com.mihomotun.app.data.MihomoApiClient
@@ -15,11 +17,17 @@ import com.mihomotun.app.data.PowerReport
 import com.mihomotun.app.data.PowerSample
 import com.mihomotun.app.data.ProfileItem
 import com.mihomotun.app.data.ProxiesSnapshot
+import com.mihomotun.app.data.ProxyGroup
 import com.mihomotun.app.data.ProxyMode
+import com.mihomotun.app.data.ProxyNode
+import com.mihomotun.app.data.ProxyProviderInfo
+import com.mihomotun.app.data.ReleaseUpdateInfo
 import com.mihomotun.app.data.RootBridge
 import com.mihomotun.app.data.RuntimeOverrides
 import com.mihomotun.app.data.SystemInfo
 import com.mihomotun.app.data.TetherMode
+import com.mihomotun.app.data.TrafficInfo
+import java.io.File
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlinx.coroutines.Dispatchers
@@ -82,7 +90,7 @@ data class MainUiState(
     val selectedPackages: Set<String> = emptySet(),
     val pinnedSelectedOrder: Set<String> = emptySet(),
 
-    // Ops & Power Telemetry
+    // Ops & Power Telemetry & App Update
     val opsLoading: Boolean = false,
     val diagText: String = "",
     val logsText: String = "",
@@ -91,7 +99,12 @@ data class MainUiState(
     val powerSampling: Boolean = false,
     val powerCurrent: PowerSample? = null,
     val powerBaseline: PowerSample? = null,
-    val powerHistory: List<PowerReport> = emptyList()
+    val powerHistory: List<PowerReport> = emptyList(),
+    val updateChecking: Boolean = false,
+    val updateInfo: ReleaseUpdateInfo? = null,
+    val updateDownloading: Boolean = false,
+    val updateProgress: Float = 0f,
+    val updateError: String? = null
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -99,9 +112,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val state: StateFlow<MainUiState> = _state.asStateFlow()
 
     private var bannerAutoDismissJob: Job? = null
+    private var bootstrapJob: Job? = null
     private var trafficJob: Job? = null
     private var memoryJob: Job? = null
     private var telemetryTarget: Pair<Int, String>? = null
+    private var isDemoMode: Boolean = false
 
     private val powerPrefs by lazy {
         getApplication<Application>().getSharedPreferences("mihomo_power_prefs", Context.MODE_PRIVATE)
@@ -110,6 +125,190 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     init {
         loadPersistedPowerState()
         bootstrap()
+        checkForAppUpdate(silent = true)
+    }
+
+    fun enableDemoPreview() {
+        if (!BuildConfig.DEBUG) return
+        isDemoMode = true
+        bootstrapJob?.cancel()
+        val now = System.currentTimeMillis()
+        val demoSample = PowerSample(
+            wallTimeMs = now,
+            elapsedRealtimeMs = 14_400_000L,
+            uptimeMs = 3_600_000L,
+            batteryPct = 82,
+            batteryStatus = "Discharging",
+            chargeCounterUah = 4_120_000L,
+            currentMa = 215.0,
+            voltageMv = 4120,
+            tempC = 31.2,
+            coreRunning = true,
+            coreMode = "rule",
+            pid = 18420,
+            rssKb = 39_424L,
+            threads = 14,
+            procCpuTicks = 1240L,
+            clkTck = 100,
+            volCtxtSwitches = 45200L,
+            nonVolCtxtSwitches = 1200L
+        )
+        val demoHist = listOf(
+            PowerReport(
+                id = now - 7_200_000L,
+                createdAtMs = now - 7_200_000L,
+                proxyActive = true,
+                proxyModeLabel = "规则",
+                durationMs = 7_200_000L,
+                deepSleepMs = 6_120_000L,
+                deepSleepPct = 85.0,
+                batteryPctDelta = 2,
+                drainMah = 68.4,
+                avgCurrentMa = 34.2,
+                pctPerHour = 1.0,
+                coreCpuPct = 0.14,
+                coreWakeupsPerSec = 1.8,
+                coreRssMb = 38.5,
+                wasCharging = false,
+                hint = "待机功耗表现优秀（≤ 45 mA），模块几乎没有额外耗电负担。"
+            ),
+            PowerReport(
+                id = now - 14_400_000L,
+                createdAtMs = now - 14_400_000L,
+                proxyActive = false,
+                proxyModeLabel = "已关闭",
+                durationMs = 7_200_000L,
+                deepSleepMs = 6_264_000L,
+                deepSleepPct = 87.0,
+                batteryPctDelta = 1,
+                drainMah = 58.0,
+                avgCurrentMa = 29.0,
+                pctPerHour = 0.5,
+                coreCpuPct = null,
+                coreWakeupsPerSec = null,
+                coreRssMb = 0.0,
+                wasCharging = false,
+                hint = "待机功耗表现优秀（≤ 45 mA），模块几乎没有额外耗电负担。"
+            )
+        )
+        _state.update {
+            it.copy(
+                checkingEnv = false,
+                hasRoot = true,
+                moduleInstalled = true,
+                info = SystemInfo(
+                    running = true,
+                    paused = false,
+                    mode = ProxyMode.RULE,
+                    version = "v1.19.35",
+                    port = 9090,
+                    tunDev = "eth9",
+                    tunStack = "mixed",
+                    routing = "运行中 · wlan0",
+                    tether = TetherMode.PROXY,
+                    perappMode = PerAppMode.BLACKLIST,
+                    perappCount = 4,
+                    autoStart = true,
+                    activeProfileId = "sub_main",
+                    activeProfileName = "主力机场订阅",
+                    activeProfileType = "remote",
+                    profileCount = 2,
+                    overrideCount = 4
+                ),
+                telemetry = LiveTelemetry(
+                    upBytesPerSec = 264_000L,
+                    downBytesPerSec = 4_820_000L,
+                    memoryBytes = 40_370_176L
+                ),
+                proxies = ProxiesSnapshot(
+                    groups = listOf(
+                        ProxyGroup("节点选择", "Selector", "自动选择", "", false, listOf("自动选择", "香港 01 · IEPL", "香港 02 · BGP", "日本 01 · 东京", "新加坡 01 · 狮城", "美国 01 · 硅谷")),
+                        ProxyGroup("自动选择", "URLTest", "香港 01 · IEPL", "", false, listOf("香港 01 · IEPL", "香港 02 · BGP", "日本 01 · 东京", "新加坡 01 · 狮城")),
+                        ProxyGroup("流媒体服务", "Selector", "日本 01 · 东京", "", false, listOf("日本 01 · 东京", "新加坡 01 · 狮城", "美国 01 · 硅谷")),
+                        ProxyGroup("AI 服务", "Selector", "美国 01 · 硅谷", "", false, listOf("美国 01 · 硅谷", "日本 01 · 东京", "新加坡 01 · 狮城"))
+                    ),
+                    nodes = mapOf(
+                        "自动选择" to ProxyNode("自动选择", "URLTest", true, 38, true),
+                        "香港 01 · IEPL" to ProxyNode("香港 01 · IEPL", "Trojan", true, 38, false),
+                        "香港 02 · BGP" to ProxyNode("香港 02 · BGP", "VLESS", true, 64, false),
+                        "日本 01 · 东京" to ProxyNode("日本 01 · 东京", "Hysteria2", true, 92, false),
+                        "新加坡 01 · 狮城" to ProxyNode("新加坡 01 · 狮城", "VLESS", true, 128, false),
+                        "美国 01 · 硅谷" to ProxyNode("美国 01 · 硅谷", "Shadowsocks", true, 214, false)
+                    ),
+                    providers = listOf(
+                        ProxyProviderInfo(
+                            name = "主订阅节点池",
+                            vehicleType = "HTTP",
+                            count = 36,
+                            updatedAt = "2026-12-24T15:30:00Z",
+                            traffic = TrafficInfo(12_884_901_888L, 96_636_764_160L, 536_870_912_000L, 1_798_761_600L),
+                            proxyNames = listOf("香港 01 · IEPL", "香港 02 · BGP", "日本 01 · 东京", "新加坡 01 · 狮城")
+                        )
+                    )
+                ),
+                activeProfileId = "sub_main",
+                profiles = listOf(
+                    ProfileItem(
+                        id = "sub_main",
+                        type = "remote",
+                        name = "主力机场订阅",
+                        url = "https://sub.example.com/clash",
+                        ua = "clash.meta",
+                        fetchMode = "auto",
+                        updatedAt = (now / 1000L) - 1800L,
+                        traffic = TrafficInfo(12_884_901_888L, 96_636_764_160L, 536_870_912_000L, 1_798_761_600L),
+                        size = 46_543L
+                    ),
+                    ProfileItem(
+                        id = "default",
+                        type = "local",
+                        name = "本地手写规则",
+                        size = 8_192L
+                    )
+                ),
+                savedOverrides = RuntimeOverrides(
+                    tunDevice = "eth9",
+                    dnsMode = "redir-host",
+                    allowLan = "false",
+                    disableMixedPort = "true"
+                ),
+                draftOverrides = RuntimeOverrides(
+                    tunDevice = "eth9",
+                    dnsMode = "redir-host",
+                    allowLan = "false",
+                    disableMixedPort = "true"
+                ),
+                perAppMode = PerAppMode.BLACKLIST,
+                selectedPackages = setOf("com.icbc", "com.tencent.mm", "com.eg.android.AlipayGphone", "cmb.pb"),
+                pinnedSelectedOrder = setOf("com.icbc", "com.tencent.mm", "com.eg.android.AlipayGphone", "cmb.pb"),
+                installedApps = listOf(
+                    InstalledApp("com.icbc", "中国工商银行", 10241, false, null),
+                    InstalledApp("cmb.pb", "招商银行", 10242, false, null),
+                    InstalledApp("com.tencent.mm", "微信", 10243, false, null),
+                    InstalledApp("com.eg.android.AlipayGphone", "支付宝", 10244, false, null),
+                    InstalledApp("org.telegram.messenger", "Telegram", 10245, false, null),
+                    InstalledApp("com.android.chrome", "Chrome", 10246, false, null),
+                    InstalledApp("com.android.settings", "设置", 1000, true, null)
+                ),
+                powerCurrent = demoSample,
+                powerHistory = demoHist,
+                diagText = "内核版本: 1.19.35\n运行状态: 运行中\nTUN 设备: eth9 (防检测隐匿)\nDNS 模式: redir-host\n分应用模式: blacklist (4 个应用)\n策略规则数 (table 2022): 3",
+                logsText = "time=\"2026-12-24T15:58:10+08:00\" level=info msg=\"Start initial configuration in progress\"\ntime=\"2026-12-24T15:58:11+08:00\" level=info msg=\"TUN listening at: eth9\"\ntime=\"2026-12-24T15:58:12+08:00\" level=info msg=\"RESTful API listening at: 127.0.0.1:9090\"",
+                updateChecking = false,
+                updateInfo = ReleaseUpdateInfo(
+                    latestTag = "v${BuildConfig.VERSION_NAME}",
+                    currentVersion = BuildConfig.VERSION_NAME,
+                    hasUpdate = false,
+                    title = "Mihomo TUN v${BuildConfig.VERSION_NAME}",
+                    notes = "当前已是最新版本。",
+                    releaseUrl = "https://github.com/Nimbly8836/mihomo-tun/releases/latest",
+                    apkUrl = "",
+                    apkName = "",
+                    apkSize = 0L,
+                    moduleZipUrl = ""
+                )
+            )
+        }
     }
 
     fun showBanner(title: String, subtitle: String? = null, type: BannerType = BannerType.INFO, autoDismissMs: Long = 2600L) {
@@ -130,9 +329,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun bootstrap() {
-        viewModelScope.launch {
+        if (isDemoMode) return
+        bootstrapJob?.cancel()
+        bootstrapJob = viewModelScope.launch {
             _state.update { it.copy(checkingEnv = true) }
             val env = RootBridge.checkEnvironment()
+            if (isDemoMode) return@launch
             _state.update {
                 it.copy(
                     checkingEnv = false,
@@ -147,6 +349,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshInfo(silent: Boolean = false) {
+        if (isDemoMode) return
         viewModelScope.launch {
             _state.update { it.copy(refreshing = true) }
             try {
@@ -331,6 +534,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // ---------- Native Proxies & Latency ----------
 
     fun loadProxies(silent: Boolean = false) {
+        if (isDemoMode) return
         val info = _state.value.info
         if (!info.running) {
             _state.update {
@@ -490,6 +694,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // ---------- Profiles ----------
 
     fun loadProfiles(silent: Boolean = false) {
+        if (isDemoMode) return
         viewModelScope.launch {
             if (!silent) _state.update { it.copy(profilesLoading = true) }
             try {
@@ -632,6 +837,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // ---------- Settings: Overrides & Native Per-App ----------
 
     fun loadOverrides() {
+        if (isDemoMode) return
         viewModelScope.launch {
             _state.update { it.copy(overridesLoading = true) }
             try {
@@ -682,6 +888,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun loadInstalledApps(forceReload: Boolean = false) {
+        if (isDemoMode) return
         if (!forceReload && _state.value.installedApps.isNotEmpty()) return
         viewModelScope.launch {
             _state.update { it.copy(appsLoading = true) }
@@ -763,6 +970,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // ---------- Ops ----------
 
     fun loadOps(silent: Boolean = false) {
+        if (isDemoMode) return
         viewModelScope.launch {
             _state.update { it.copy(opsLoading = true) }
             try {
@@ -930,6 +1138,55 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             showBanner("已清理残留路由并恢复直连", type = BannerType.SUCCESS)
             refreshInfo(silent = true)
             loadOps(silent = true)
+        }
+    }
+
+    fun checkForAppUpdate(silent: Boolean = false) {
+        if (isDemoMode) {
+            if (!silent) showBanner("当前已是最新版本 v${BuildConfig.VERSION_NAME}", type = BannerType.SUCCESS, autoDismissMs = 2000L)
+            return
+        }
+        if (_state.value.updateChecking) return
+        viewModelScope.launch {
+            _state.update { it.copy(updateChecking = true, updateError = null) }
+            try {
+                val info = AppUpdater.checkLatestRelease(BuildConfig.VERSION_NAME)
+                _state.update { it.copy(updateChecking = false, updateInfo = info) }
+                if (!silent) {
+                    if (info.hasUpdate) {
+                        showBanner("发现新版本 ${info.latestTag}", "点击「下载并安装」即可覆盖更新", BannerType.INFO, 3500L)
+                    } else {
+                        showBanner("当前已是最新版本 v${BuildConfig.VERSION_NAME}", type = BannerType.SUCCESS, autoDismissMs = 2200L)
+                    }
+                }
+            } catch (e: Throwable) {
+                _state.update { it.copy(updateChecking = false, updateError = e.message) }
+                if (!silent) {
+                    showBanner("检查更新失败", e.message, BannerType.ERROR, 3200L)
+                }
+            }
+        }
+    }
+
+    fun downloadAndInstallUpdate(onApkReady: (File) -> Unit) {
+        val info = _state.value.updateInfo ?: return
+        if (info.apkUrl.isBlank() || _state.value.updateDownloading) return
+        viewModelScope.launch {
+            _state.update { it.copy(updateDownloading = true, updateProgress = 0f, updateError = null) }
+            showBanner("正在下载 ${info.latestTag}…", type = BannerType.LOADING)
+            try {
+                val file = AppUpdater.downloadApk(
+                    context = getApplication(),
+                    url = info.apkUrl,
+                    onProgress = { p -> _state.update { it.copy(updateProgress = p) } }
+                )
+                _state.update { it.copy(updateDownloading = false, updateProgress = 1f) }
+                showBanner("下载完成，正在拉起安装…", type = BannerType.SUCCESS, autoDismissMs = 2400L)
+                onApkReady(file)
+            } catch (e: Throwable) {
+                _state.update { it.copy(updateDownloading = false, updateError = e.message) }
+                showBanner("下载更新失败", e.message, BannerType.ERROR, 4000L)
+            }
         }
     }
 

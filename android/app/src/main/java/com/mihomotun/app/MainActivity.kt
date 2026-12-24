@@ -42,6 +42,7 @@ import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.NewReleases
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Shield
@@ -78,6 +79,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import com.mihomotun.app.data.AppUpdater
 import com.mihomotun.app.data.MihomoApiClient
 import com.mihomotun.app.ui.BannerType
 import com.mihomotun.app.ui.MainUiState
@@ -113,6 +115,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (BuildConfig.DEBUG && intent?.getBooleanExtra("demo_mode", false) == true) {
+            viewModel.enableDemoPreview()
+        }
 
         setContent {
             CircularRippleThemeRoot(
@@ -126,7 +131,16 @@ class MainActivity : ComponentActivity() {
                 }
             ) { themeController, isDark ->
                 val state by viewModel.state.collectAsState()
-                var currentTab by rememberSaveable { mutableStateOf(AppTab.HOME) }
+                val initialTab = rememberSaveable {
+                    when (intent?.getStringExtra("initial_tab")?.lowercase()) {
+                        "proxies" -> AppTab.PROXIES
+                        "profiles" -> AppTab.PROFILES
+                        "settings" -> AppTab.SETTINGS
+                        "ops" -> AppTab.OPS
+                        else -> AppTab.HOME
+                    }
+                }
+                var currentTab by rememberSaveable { mutableStateOf(initialTab) }
 
                 MihomoAppShell(
                     state = state,
@@ -138,13 +152,34 @@ class MainActivity : ComponentActivity() {
                         when (currentTab) {
                             AppTab.PROXIES -> viewModel.loadProxies()
                             AppTab.PROFILES -> viewModel.loadProfiles()
-                            AppTab.SETTINGS -> viewModel.loadOverrides()
+                            AppTab.SETTINGS -> {
+                                viewModel.loadOverrides()
+                                viewModel.loadInstalledApps(forceReload = true)
+                            }
                             AppTab.OPS -> viewModel.loadOps()
                             AppTab.HOME -> Unit
                         }
                     },
                     themeToggle = {
                         ThemeToggleIconButton(isDark = isDark, controller = themeController)
+                    },
+                    onOpenUrl = { url ->
+                        val ok = runCatching {
+                            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                        }.isSuccess
+                        if (!ok) {
+                            viewModel.showBanner("无法打开浏览器", url, BannerType.ERROR)
+                        }
+                    },
+                    onDownloadAndInstallUpdate = {
+                        viewModel.downloadAndInstallUpdate { apkFile ->
+                            val ok = runCatching {
+                                startActivity(AppUpdater.buildInstallIntent(this@MainActivity, apkFile))
+                            }.isSuccess
+                            if (!ok) {
+                                viewModel.showBanner("无法拉起安装器", "请点击「浏览器下载」手动安装", BannerType.ERROR, 4000L)
+                            }
+                        }
                     },
                     onOpenFlDash = {
                         val url = MihomoApiClient.buildFlDashUrl(state.info)
@@ -179,6 +214,8 @@ private fun MihomoAppShell(
     onSelectTab: (AppTab) -> Unit,
     onRefresh: () -> Unit,
     themeToggle: @Composable () -> Unit,
+    onOpenUrl: (String) -> Unit,
+    onDownloadAndInstallUpdate: () -> Unit,
     onOpenFlDash: () -> Unit,
     viewModel: MainViewModel
 ) {
@@ -231,9 +268,23 @@ private fun MihomoAppShell(
                         }
                     },
                     actions = {
+                        if (state.updateInfo?.hasUpdate == true) {
+                            IconButton(onClick = { onSelectTab(AppTab.OPS) }) {
+                                Icon(
+                                    Icons.Outlined.NewReleases,
+                                    contentDescription = "发现新版本",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
                         if (state.hasRoot && state.moduleInstalled) {
-                            IconButton(onClick = onRefresh, enabled = !state.refreshing) {
-                                if (state.refreshing) {
+                            val isRefreshing = state.refreshing ||
+                                (currentTab == AppTab.PROXIES && state.proxiesLoading) ||
+                                (currentTab == AppTab.PROFILES && state.profilesLoading) ||
+                                (currentTab == AppTab.SETTINGS && (state.overridesLoading || state.appsLoading)) ||
+                                (currentTab == AppTab.OPS && (state.opsLoading || state.powerSampling))
+                            IconButton(onClick = onRefresh, enabled = !isRefreshing) {
+                                if (isRefreshing) {
                                     CircularProgressIndicator(
                                         modifier = Modifier.size(18.dp),
                                         strokeWidth = 2.dp
@@ -363,11 +414,13 @@ private fun MihomoAppShell(
                                 state = state,
                                 isDark = isDark,
                                 onRefresh = { silent -> viewModel.loadOps(silent) },
-                                onRefreshPower = { viewModel.refreshPowerSample(false) },
                                 onStartPowerSession = { viewModel.startPowerSession() },
                                 onFinishPowerSession = { viewModel.finishPowerSession() },
                                 onCancelPowerSession = { viewModel.cancelPowerSession() },
                                 onClearPowerHistory = { viewModel.clearPowerHistory() },
+                                onCheckAppUpdate = { viewModel.checkForAppUpdate(silent = false) },
+                                onDownloadAndInstallUpdate = onDownloadAndInstallUpdate,
+                                onOpenUrl = onOpenUrl,
                                 onUpdateCore = { viewModel.updateCoreOnline() },
                                 onCleanupRoutes = { viewModel.cleanupRoutes() },
                                 onClearLogs = { viewModel.clearLogs() },

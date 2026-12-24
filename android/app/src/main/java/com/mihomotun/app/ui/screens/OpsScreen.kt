@@ -26,8 +26,10 @@ import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DeleteSweep
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.NewReleases
+import androidx.compose.material.icons.outlined.OpenInBrowser
 import androidx.compose.material.icons.outlined.PlayArrow
-import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.Terminal
@@ -41,6 +43,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -54,6 +57,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
@@ -62,10 +66,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mihomotun.app.BuildConfig
 import com.mihomotun.app.data.Formatters
 import com.mihomotun.app.data.PowerAnalytics
 import com.mihomotun.app.data.PowerReport
 import com.mihomotun.app.data.PowerSample
+import com.mihomotun.app.data.ReleaseUpdateInfo
 import com.mihomotun.app.ui.MainUiState
 import com.mihomotun.app.ui.theme.StatusOkDark
 import com.mihomotun.app.ui.theme.StatusOkLight
@@ -80,11 +86,13 @@ fun OpsScreen(
     state: MainUiState,
     isDark: Boolean,
     onRefresh: (Boolean) -> Unit,
-    onRefreshPower: () -> Unit,
     onStartPowerSession: () -> Unit,
     onFinishPowerSession: () -> Unit,
     onCancelPowerSession: () -> Unit,
     onClearPowerHistory: () -> Unit,
+    onCheckAppUpdate: () -> Unit,
+    onDownloadAndInstallUpdate: () -> Unit,
+    onOpenUrl: (String) -> Unit,
     onUpdateCore: () -> Unit,
     onCleanupRoutes: () -> Unit,
     onClearLogs: () -> Unit,
@@ -105,7 +113,21 @@ fun OpsScreen(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // 1. Power & Resource Telemetry Monitor (A/B standby drain & Deep Sleep & Mihomo CPU/Wakeups)
+        // 1. App Version & In-App Update Card
+        item {
+            AppUpdateCard(
+                updateInfo = state.updateInfo,
+                checking = state.updateChecking,
+                downloading = state.updateDownloading,
+                progress = state.updateProgress,
+                okColor = okColor,
+                onCheck = onCheckAppUpdate,
+                onDownloadInstall = onDownloadAndInstallUpdate,
+                onOpenUrl = onOpenUrl
+            )
+        }
+
+        // 2. Power & Resource Telemetry Monitor (single Refresh stays in TopAppBar)
         item {
             PowerMonitorCard(
                 current = state.powerCurrent,
@@ -114,7 +136,6 @@ fun OpsScreen(
                 sampling = state.powerSampling,
                 okColor = okColor,
                 warnColor = warnColor,
-                onRefreshPower = onRefreshPower,
                 onStartSession = onStartPowerSession,
                 onFinishSession = onFinishPowerSession,
                 onCancelSession = onCancelPowerSession,
@@ -126,7 +147,7 @@ fun OpsScreen(
             )
         }
 
-        // 2. Core Update & Emergency Maintenance
+        // 3. Core Update & Emergency Maintenance
         item {
             Card(
                 shape = RoundedCornerShape(18.dp),
@@ -138,7 +159,7 @@ fun OpsScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Text(
-                        text = "维护与工具",
+                        text = "内核维护与工具",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -166,7 +187,7 @@ fun OpsScreen(
                                 )
                             }
                             Spacer(Modifier.width(6.dp))
-                            Text(if (state.coreUpdating) "检查中…" else "更新内核")
+                            Text(if (state.coreUpdating) "检查中…" else "更新内核", maxLines = 1)
                         }
 
                         OutlinedButton(
@@ -180,7 +201,7 @@ fun OpsScreen(
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(Modifier.width(6.dp))
-                            Text("清理路由")
+                            Text("清理路由", maxLines = 1)
                         }
                     }
 
@@ -249,7 +270,7 @@ fun OpsScreen(
             }
         }
 
-        // 3. System Diagnostics
+        // 4. System Diagnostics
         item {
             Card(
                 shape = RoundedCornerShape(18.dp),
@@ -283,13 +304,6 @@ fun OpsScreen(
                         ) {
                             Icon(Icons.Outlined.ContentCopy, contentDescription = "复制诊断", modifier = Modifier.size(19.dp))
                         }
-                        IconButton(onClick = { onRefresh(false) }, enabled = !state.opsLoading) {
-                            if (state.opsLoading) {
-                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                            } else {
-                                Icon(Icons.Outlined.Refresh, contentDescription = "刷新诊断", modifier = Modifier.size(20.dp))
-                            }
-                        }
                     }
 
                     Spacer(Modifier.height(10.dp))
@@ -303,7 +317,7 @@ fun OpsScreen(
                     ) {
                         SelectionContainer {
                             Text(
-                                text = state.diagText.ifBlank { "暂无诊断输出，请点击右上角刷新" },
+                                text = state.diagText.ifBlank { "暂无诊断输出，点击右上角刷新" },
                                 modifier = Modifier
                                     .verticalScroll(rememberScrollState())
                                     .horizontalScroll(rememberScrollState())
@@ -319,7 +333,7 @@ fun OpsScreen(
             }
         }
 
-        // 4. Core Logs
+        // 5. Core Logs
         item {
             Card(
                 shape = RoundedCornerShape(18.dp),
@@ -355,9 +369,6 @@ fun OpsScreen(
                         }
                         IconButton(onClick = { showClearLogsConfirm = true }) {
                             Icon(Icons.Outlined.DeleteSweep, contentDescription = "清空日志", modifier = Modifier.size(20.dp))
-                        }
-                        IconButton(onClick = { onRefresh(false) }, enabled = !state.opsLoading) {
-                            Icon(Icons.Outlined.Refresh, contentDescription = "刷新日志", modifier = Modifier.size(20.dp))
                         }
                     }
 
@@ -438,6 +449,146 @@ fun OpsScreen(
 }
 
 @Composable
+private fun AppUpdateCard(
+    updateInfo: ReleaseUpdateInfo?,
+    checking: Boolean,
+    downloading: Boolean,
+    progress: Float,
+    okColor: Color,
+    onCheck: () -> Unit,
+    onDownloadInstall: () -> Unit,
+    onOpenUrl: (String) -> Unit
+) {
+    val hasUpdate = updateInfo?.hasUpdate == true
+
+    Card(
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(
+            width = if (hasUpdate) 1.5.dp else 1.dp,
+            color = if (hasUpdate) MaterialTheme.colorScheme.primary.copy(alpha = 0.65f) else MaterialTheme.colorScheme.outlineVariant
+        )
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.NewReleases,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                        tint = if (hasUpdate) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                    )
+                    Column {
+                        Text(
+                            text = "应用版本与更新",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        val sub = when {
+                            hasUpdate -> "当前 v${BuildConfig.VERSION_NAME} → 最新 ${updateInfo!!.latestTag}"
+                            updateInfo != null -> "当前 v${BuildConfig.VERSION_NAME} · 已是最新"
+                            else -> "当前版本 v${BuildConfig.VERSION_NAME}"
+                        }
+                        Text(
+                            text = sub,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (hasUpdate) okColor else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                FilledTonalButton(
+                    onClick = onCheck,
+                    enabled = !checking && !downloading,
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    if (checking) {
+                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    Text(if (checking) "检查中" else "检查更新", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+
+            if (updateInfo != null && updateInfo.hasUpdate) {
+                if (updateInfo.notes.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = updateInfo.notes.take(260),
+                            modifier = Modifier.padding(10.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 5,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                if (downloading) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        LinearProgressIndicator(
+                            progress = { progress },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                        )
+                        Text(
+                            text = "正在下载安装包… ${(progress * 100).toInt()}%",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (updateInfo.apkUrl.isNotBlank()) {
+                        Button(
+                            onClick = onDownloadInstall,
+                            enabled = !downloading,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.width(6.dp))
+                            val sz = if (updateInfo.apkSize > 0L) " (${Formatters.formatBytes(updateInfo.apkSize)})" else ""
+                            Text("下载并安装$sz", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = { onOpenUrl(updateInfo.releaseUrl) },
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.Outlined.OpenInBrowser, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("发布页", maxLines = 1)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun PowerMonitorCard(
     current: PowerSample?,
     baseline: PowerSample?,
@@ -445,7 +596,6 @@ private fun PowerMonitorCard(
     sampling: Boolean,
     okColor: Color,
     warnColor: Color,
-    onRefreshPower: () -> Unit,
     onStartSession: () -> Unit,
     onFinishSession: () -> Unit,
     onCancelSession: () -> Unit,
@@ -487,20 +637,12 @@ private fun PowerMonitorCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                IconButton(onClick = onRefreshPower, enabled = !sampling) {
-                    if (sampling) {
-                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                    } else {
-                        Icon(Icons.Outlined.Refresh, contentDescription = "采样", modifier = Modifier.size(20.dp))
-                    }
-                }
             }
 
-            // Live telemetry strip
             if (current != null) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     val curText = String.format(Locale.US, "%.0f mA", current.currentMa)
                     val powText = buildString {
@@ -570,7 +712,6 @@ private fun PowerMonitorCard(
                 }
             }
 
-            // Timed Soak Benchmark Controls (persisted across background kills!)
             if (baseline != null) {
                 val livePreview = remember(baseline, current) {
                     if (current != null && current.elapsedRealtimeMs >= baseline.elapsedRealtimeMs) {
@@ -640,7 +781,7 @@ private fun PowerMonitorCard(
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Button(
                                 onClick = onFinishSession,
@@ -683,7 +824,6 @@ private fun PowerMonitorCard(
                 }
             }
 
-            // History comparison list (for A/B ON vs OFF comparison)
             if (history.isNotEmpty()) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
                 Row(

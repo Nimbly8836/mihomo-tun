@@ -1,5 +1,6 @@
 package com.mihomotun.app
 
+import com.mihomotun.app.data.AppUpdater
 import com.mihomotun.app.data.Formatters
 import com.mihomotun.app.data.MihomoApiClient
 import com.mihomotun.app.data.PerAppMode
@@ -238,5 +239,31 @@ class ParsersTest {
         assertEquals(0.1, report.coreCpuPct!!, 0.01) // 720 ticks / 100 = 7.2s over 7200s = 0.1%
         assertEquals(1.0, report.coreWakeupsPerSec!!, 0.05) // 7200 switches / 7200s = 1.0/s
         assertEquals(report, PowerReport.fromJson(report.toJson()))
+    }
+
+    @Test
+    fun appUpdater_comparesSemverAndParsesRelease() {
+        assertTrue(AppUpdater.isNewerVersion("v2.1.0", "2.0.2"))
+        assertTrue(AppUpdater.isNewerVersion("v2.0.10", "2.0.2"))
+        assertFalse(AppUpdater.isNewerVersion("v2.0.2", "2.0.2"))
+        assertFalse(AppUpdater.isNewerVersion("v2.0.1", "2.0.2"))
+
+        val json = """
+            {
+              "tag_name": "v2.1.0",
+              "name": "Mihomo TUN v2.1.0",
+              "body": "新增检测更新与签名固化",
+              "html_url": "https://github.com/Nimbly8836/mihomo-tun/releases/tag/v2.1.0",
+              "assets": [
+                {"name": "mihomo-tun-app-v2.1.0.apk", "size": 1500000, "browser_download_url": "https://example.com/app.apk"},
+                {"name": "mihomo-tun-v2.1.0.zip", "size": 32000000, "browser_download_url": "https://example.com/mod.zip"}
+              ]
+            }
+        """.trimIndent()
+        val info = AppUpdater.parseLatestRelease(json, "2.0.2")
+        assertTrue(info.hasUpdate)
+        assertEquals("v2.1.0", info.latestTag)
+        assertEquals("https://example.com/app.apk", info.apkUrl)
+        assertEquals("https://example.com/mod.zip", info.moduleZipUrl)
     }
 }

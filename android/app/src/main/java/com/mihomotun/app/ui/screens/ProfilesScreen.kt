@@ -234,51 +234,54 @@ fun ProfilesScreen(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Button(
-                    onClick = {
-                        addInitialType = "remote"
-                        showAddDialog = true
-                    },
-                    shape = RoundedCornerShape(12.dp)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("新增订阅")
+                    Button(
+                        onClick = {
+                            addInitialType = "remote"
+                            showAddDialog = true
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("新增订阅", maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            addInitialType = "local"
+                            showAddDialog = true
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.AutoMirrored.Outlined.NoteAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("新建本地", maxLines = 1)
+                    }
                 }
-                OutlinedButton(
-                    onClick = {
-                        addInitialType = "local"
-                        showAddDialog = true
-                    },
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Icon(Icons.AutoMirrored.Outlined.NoteAdd, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("新建本地")
-                }
-                Spacer(Modifier.weight(1f))
                 if (remoteCount > 0) {
                     FilledTonalButton(
                         onClick = onUpdateAll,
                         enabled = !state.updatingAllProfiles,
                         shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         if (state.updatingAllProfiles) {
-                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                            CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp)
                         } else {
-                            Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(17.dp))
                         }
-                        Spacer(Modifier.width(4.dp))
-                        Text("全部更新")
+                        Spacer(Modifier.width(6.dp))
+                        Text("更新全部远程订阅 ($remoteCount)", maxLines = 1)
                     }
                 }
             }
@@ -297,7 +300,7 @@ fun ProfilesScreen(
                 val isSwitching = state.switchingProfileId == item.id
 
                 Card(
-                    shape = RoundedCornerShape(20.dp),
+                    shape = RoundedCornerShape(18.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     border = BorderStroke(
                         width = if (isActive) 1.5.dp else 1.dp,

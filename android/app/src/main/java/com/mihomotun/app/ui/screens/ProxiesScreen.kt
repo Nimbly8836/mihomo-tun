@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -218,116 +217,83 @@ fun ProxiesScreen(
             }
         }
 
-        // 2. Search Bar + Refresh
-        Row(
+        // 2. Full-width symmetric Search Bar (single Refresh stays in TopAppBar)
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            placeholder = {
+                Text(
+                    if (section == 0) "搜索策略组或节点名…" else "搜索提供者或节点…",
+                    maxLines = 1
+                )
+            },
+            leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null, modifier = Modifier.size(19.dp)) },
+            trailingIcon = if (query.isNotEmpty()) {
+                {
+                    IconButton(onClick = { query = "" }) {
+                        Icon(Icons.Outlined.Close, contentDescription = "清空", modifier = Modifier.size(18.dp))
+                    }
+                }
+            } else null,
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp)
-                .padding(top = if (state.proxies.providers.isEmpty()) 8.dp else 0.dp, bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                placeholder = {
-                    Text(
-                        if (section == 0) "搜索策略组或节点名…" else "搜索提供者或节点…",
-                        maxLines = 1
-                    )
-                },
-                leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null, modifier = Modifier.size(19.dp)) },
-                trailingIcon = if (query.isNotEmpty()) {
-                    {
-                        IconButton(onClick = { query = "" }) {
-                            Icon(Icons.Outlined.Close, contentDescription = "清空", modifier = Modifier.size(18.dp))
-                        }
-                    }
-                } else null,
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.weight(1f)
-            )
-            IconButton(onClick = onRefresh) {
-                if (state.proxiesLoading) {
-                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                } else {
-                    Icon(Icons.Outlined.Refresh, contentDescription = "刷新")
-                }
-            }
-        }
+                .padding(top = if (state.proxies.providers.isEmpty()) 8.dp else 0.dp, bottom = 8.dp)
+        )
 
-        // 3. Web-style compact filter / sort / expand toolbar
+        // 3. Full-width symmetric filter / sort / expand toolbar (flush with search bar & cards)
         if (section == 0 && visibleGroups.isNotEmpty()) {
             val allExpanded = visibleGroups.isNotEmpty() && visibleGroups.all { it.name in expandedGroups }
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp),
+            Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 6.dp)
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 8.dp)
             ) {
-                item {
-                    FilterChip(
-                        selected = sortMode != NodeSort.DEFAULT,
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            sortMode = sortMode.next()
-                        },
-                        leadingIcon = {
-                            Icon(Icons.AutoMirrored.Outlined.Sort, contentDescription = null, modifier = Modifier.size(16.dp))
-                        },
-                        label = { Text("排序：${sortMode.label}", style = MaterialTheme.typography.labelMedium) }
-                    )
-                }
-                item {
-                    FilterChip(
-                        selected = hideUnavailable,
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            hideUnavailable = !hideUnavailable
-                        },
-                        leadingIcon = {
-                            Icon(Icons.Outlined.FilterAlt, contentDescription = null, modifier = Modifier.size(16.dp))
-                        },
-                        label = { Text("隐藏超时", style = MaterialTheme.typography.labelMedium) }
-                    )
-                }
-                item {
-                    FilterChip(
-                        selected = allExpanded,
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            expandedGroups = if (allExpanded) emptySet() else visibleGroups.map { it.name }.toSet()
-                        },
-                        leadingIcon = {
-                            Icon(
-                                if (allExpanded) Icons.Outlined.UnfoldLess else Icons.Outlined.UnfoldMore,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        },
-                        label = { Text(if (allExpanded) "全部收起" else "全部展开", style = MaterialTheme.typography.labelMedium) }
-                    )
-                }
-                if (hasHidden) {
-                    item {
-                        FilterChip(
-                            selected = showHidden,
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                showHidden = !showHidden
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    if (showHidden) Icons.Outlined.Visibility else Icons.Outlined.VisibilityOff,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            },
-                            label = { Text("隐藏组", style = MaterialTheme.typography.labelMedium) }
-                        )
+                SymmetricToolbarChip(
+                    selected = sortMode != NodeSort.DEFAULT,
+                    icon = Icons.AutoMirrored.Outlined.Sort,
+                    label = if (hasHidden) sortMode.label else "排序:${sortMode.label}",
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        sortMode = sortMode.next()
                     }
+                )
+                SymmetricToolbarChip(
+                    selected = hideUnavailable,
+                    icon = Icons.Outlined.FilterAlt,
+                    label = "隐藏超时",
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        hideUnavailable = !hideUnavailable
+                    }
+                )
+                SymmetricToolbarChip(
+                    selected = allExpanded,
+                    icon = if (allExpanded) Icons.Outlined.UnfoldLess else Icons.Outlined.UnfoldMore,
+                    label = if (allExpanded) "全部收起" else "全部展开",
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        expandedGroups = if (allExpanded) emptySet() else visibleGroups.map { it.name }.toSet()
+                    }
+                )
+                if (hasHidden) {
+                    SymmetricToolbarChip(
+                        selected = showHidden,
+                        icon = if (showHidden) Icons.Outlined.Visibility else Icons.Outlined.VisibilityOff,
+                        label = "隐藏组",
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            showHidden = !showHidden
+                        }
+                    )
                 }
             }
         }
@@ -602,6 +568,50 @@ fun ProxiesScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun SymmetricToolbarChip(
+    selected: Boolean,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant
+        ),
+        modifier = modifier
+            .height(36.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxSize().padding(horizontal = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                modifier = Modifier.size(15.dp),
+                tint = if (selected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.width(4.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = if (selected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
