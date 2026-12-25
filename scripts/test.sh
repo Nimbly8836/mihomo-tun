@@ -414,30 +414,30 @@ MOCK
 chmod 755 "$SANDBOX/bin/meow"
 cat > "$SANDBOX/data/config.yaml" <<'YAML'
 proxies:
-  - { name: flow-good-hy2, type: hysteria2, server: 1.1.1.1, port: 443, password: p }
-  - { name: flow-bad-mieru, type: mieru, server: 1.1.1.2, port: 443, username: u, password: p }
-  - { name: flow-bad-tuic, type: "tuic", server: 1.1.1.3, port: 443 }
-  - { name: flow-bad-hy1, type: hysteria, server: 1.1.1.4, port: 443 }
-  - name: block-bad-mieru
-    type: mieru
-    server: 2.2.2.2
-    port: 443
-    port-range: 1000-2000
-    alpn:
-      - h2
-  - name: block-good-vless
-    type: vless
-    server: 3.3.3.3
-    port: 443
-    alpn:
-      - h2
-      - http/1.1
-  - name: block-bad-ssh
-    type: ssh
-    server: 4.4.4.4
-    port: 22
+- { name: zero-ind-good-hy2, type: hysteria2, server: 1.1.1.1, port: 443, password: p }
+- { name: zero-ind-bad-mieru, "type": "mieru", server: 1.1.1.2, port: 443, username: u, password: p }
+- { name: zero-ind-bad-tuic, type : 'tuic', server: 1.1.1.3, port: 443 }
+- { name: zero-ind-bad-hy1, type: hysteria, server: 1.1.1.4, port: 443 }
+- name: block-bad-mieru
+  type: mieru
+  server: 2.2.2.2
+  port: 443
+  port-range: 1000-2000
+  alpn:
+    - h2
+- name: block-good-vless
+  type: vless
+  server: 3.3.3.3
+  port: 443
+  alpn:
+    - h2
+    - http/1.1
+- name: block-bad-ssh
+  type: ssh
+  server: 4.4.4.4
+  port: 22
 proxy-groups:
-  - { name: Proxy, type: select, proxies: [flow-good-hy2, flow-bad-mieru, block-good-vless, DIRECT] }
+  - { name: Proxy, type: select, proxies: [zero-ind-good-hy2, zero-ind-bad-mieru, block-good-vless, DIRECT] }
 rules:
   - MATCH,Proxy
 YAML
@@ -456,16 +456,16 @@ MEOW_OUT="$SANDBOX/run/runtime.meow.yaml"
 grep -q '^  outbound-interface: wlan0$' "$MEOW_OUT"
 ! grep -q 'exclude-uid:' "$MEOW_OUT"
 ! grep -q 'auto-detect-interface:' "$MEOW_OUT"
-grep -q 'flow-good-hy2' "$MEOW_OUT"
+grep -q 'zero-ind-good-hy2' "$MEOW_OUT"
 grep -q 'name: block-good-vless' "$MEOW_OUT"
-grep -q '      - http/1.1' "$MEOW_OUT"
-! grep -q 'type: mieru' "$MEOW_OUT"
-! grep -q 'type: "tuic"' "$MEOW_OUT"
-! grep -q 'type: hysteria,' "$MEOW_OUT"
+grep -q '    - http/1.1' "$MEOW_OUT"
+! grep -q 'zero-ind-bad-mieru' "$MEOW_OUT"
+! grep -q 'zero-ind-bad-tuic' "$MEOW_OUT"
+! grep -q 'zero-ind-bad-hy1' "$MEOW_OUT"
 ! grep -q 'name: block-bad-mieru' "$MEOW_OUT"
 ! grep -q 'name: block-bad-ssh' "$MEOW_OUT"
 # Verify original config.yaml still keeps mieru untouched for Mihomo!
-grep -q 'type: mieru' "$SANDBOX/data/config.yaml"
+grep -q 'zero-ind-bad-mieru' "$SANDBOX/data/config.yaml"
 rm -f "$SANDBOX/core_engine"
 sh -eu -c '
   . "'"$SANDBOX"'/lib.sh"

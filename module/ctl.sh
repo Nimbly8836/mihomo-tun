@@ -685,7 +685,7 @@ build_runtime_cfg() {
     }
     function is_meow_unsupported_type(s,    ls) {
       ls = tolower(s)
-      if (ls ~ /(^|[[:space:],{-])type:[[:space:]]*["'\'']?(mieru|tuic|hysteria|ssr|ssh|sudoku)["'\'']?([[:space:],}#]|$)/) return 1
+      if (ls ~ /(^|[[:space:],{-])["'\'']?type["'\'']?[[:space:]]*:[[:space:]]*["'\'']?(mieru|tuic|hysteria|ssr|ssh|sudoku)["'\'']?([[:space:],}#]|$)/) return 1
       return 0
     }
     function flush_proxy_item(    i) {
@@ -796,7 +796,7 @@ build_runtime_cfg() {
           in_dns = 0
         }
       } else if (in_proxies) {
-        if (line ~ /^[^[:space:]#]/) {
+        if (line ~ /^[^[:space:]#-]/ || (line ~ /^-/ && line !~ /^-[[:space:]]/)) {
           flush_proxy_item()
           in_proxies = 0
         } else {
@@ -804,7 +804,8 @@ build_runtime_cfg() {
             match(line, /^[[:space:]]*/)
             cur_ind_len = RLENGTH
             if (p_item_ind_len < 0) p_item_ind_len = cur_ind_len
-            if (cur_ind_len == p_item_ind_len) {
+            if (cur_ind_len <= p_item_ind_len) {
+              p_item_ind_len = cur_ind_len
               flush_proxy_item()
               p_buf[++p_buf_n] = line
               if (is_meow_unsupported_type(line)) p_item_bad = 1
