@@ -255,13 +255,25 @@ private fun MihomoAppShell(
                             if (state.info.version.isNotBlank()) {
                                 Surface(
                                     shape = RoundedCornerShape(6.dp),
-                                    color = MaterialTheme.colorScheme.surfaceVariant
+                                    color = if (state.info.engine == "meow") {
+                                        MaterialTheme.colorScheme.tertiaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant
+                                    }
                                 ) {
                                     Text(
-                                        text = state.info.version,
+                                        text = if (state.info.engine == "meow") {
+                                            "Rust · ${state.info.version}"
+                                        } else {
+                                            state.info.version
+                                        },
                                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        color = if (state.info.engine == "meow") {
+                                            MaterialTheme.colorScheme.onTertiaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        }
                                     )
                                 }
                             }
@@ -399,6 +411,8 @@ private fun MihomoAppShell(
                             AppTab.SETTINGS -> SettingsScreen(
                                 state = state,
                                 onLoadOverrides = { viewModel.loadOverrides() },
+                                onSwitchEngine = { viewModel.switchEngine(it) },
+                                onInstallMeow = { viewModel.installMeowEngine() },
                                 onUpdateDraft = { viewModel.updateDraftOverrides(it) },
                                 onApplyBankingPreset = { viewModel.applyBankingStealthPreset() },
                                 onApplyPowerSavePreset = { viewModel.applyPowerSavePreset() },

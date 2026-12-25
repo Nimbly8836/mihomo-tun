@@ -26,6 +26,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BatterySaver
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.automirrored.outlined.RotateLeft
 import androidx.compose.material.icons.outlined.Search
@@ -74,6 +76,8 @@ import com.mihomotun.app.ui.MainUiState
 fun SettingsScreen(
     state: MainUiState,
     onLoadOverrides: () -> Unit,
+    onSwitchEngine: (String) -> Unit,
+    onInstallMeow: () -> Unit,
     onUpdateDraft: ((RuntimeOverrides) -> RuntimeOverrides) -> Unit,
     onApplyBankingPreset: () -> Unit,
     onApplyPowerSavePreset: () -> Unit,
@@ -120,6 +124,8 @@ fun SettingsScreen(
         if (section == 0) {
             OverridesSection(
                 state = state,
+                onSwitchEngine = onSwitchEngine,
+                onInstallMeow = onInstallMeow,
                 onUpdateDraft = onUpdateDraft,
                 onApplyBankingPreset = onApplyBankingPreset,
                 onApplyPowerSavePreset = onApplyPowerSavePreset,
@@ -143,6 +149,8 @@ fun SettingsScreen(
 @Composable
 private fun OverridesSection(
     state: MainUiState,
+    onSwitchEngine: (String) -> Unit,
+    onInstallMeow: () -> Unit,
     onUpdateDraft: ((RuntimeOverrides) -> RuntimeOverrides) -> Unit,
     onApplyBankingPreset: () -> Unit,
     onApplyPowerSavePreset: () -> Unit,
@@ -158,6 +166,137 @@ private fun OverridesSection(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 92.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            // Card 0: Core Engine Switcher (Mihomo Go vs Experimental Meow-rs Rust)
+            item {
+                val info = state.info
+                val isMeow = info.engine == "meow"
+                val engineBusy = state.engineSwitching || state.meowInstalling
+                Card(
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(
+                        width = if (isMeow) 1.5.dp else 1.dp,
+                        color = if (isMeow) MaterialTheme.colorScheme.tertiary.copy(alpha = 0.65f) else MaterialTheme.colorScheme.outlineVariant
+                    )
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Outlined.Memory, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                Text("代理内核引擎", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = MaterialTheme.colorScheme.tertiaryContainer
+                                ) {
+                                    Text(
+                                        text = "实验性 Rust",
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                            if (state.engineSwitching) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            }
+                        }
+
+                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                            SegmentedButton(
+                                selected = !isMeow,
+                                enabled = !engineBusy,
+                                onClick = { if (isMeow) onSwitchEngine("mihomo") },
+                                shape = SegmentedButtonDefaults.itemShape(0, 2),
+                                icon = {}
+                            ) {
+                                Text("Mihomo (Go · 稳定)", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                            }
+                            SegmentedButton(
+                                selected = isMeow,
+                                enabled = !engineBusy && info.meowInstalled,
+                                onClick = { if (!isMeow) onSwitchEngine("meow") },
+                                shape = SegmentedButtonDefaults.itemShape(1, 2),
+                                icon = {}
+                            ) {
+                                Text("Meow-rs (Rust · 实验)", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                            }
+                        }
+
+                        Text(
+                            text = "Meow-rs 为纯 Rust 实现的 mihomo 兼容内核（实验性质）：常驻内存更低（通常 15~30 MB），无 GC 抖动；部分边缘订阅语法仍在演进中，切换校验或启动失败会自动回退至 Mihomo。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = if (info.meowInstalled) {
+                                    "Meow-rs 已安装 (${info.meowVersion.ifBlank { "arm64" }})"
+                                } else {
+                                    "尚未下载 Meow-rs 二进制（约 9.4 MB，不占用模块安装包体积）"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            FilledTonalButton(
+                                onClick = onInstallMeow,
+                                enabled = !engineBusy,
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                if (state.meowInstalling) {
+                                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                                } else {
+                                    Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(15.dp))
+                                }
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    when {
+                                        state.meowInstalling -> "下载中…"
+                                        info.meowInstalled -> "更新 Meow"
+                                        else -> "下载 Meow-rs"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            }
+                        }
+
+                        if (state.meowInstallMsg.isNotBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = state.meowInstallMsg,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             // Card 1: Banking Anti-Detection Stealth
             item {
                 Card(

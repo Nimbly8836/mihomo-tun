@@ -403,4 +403,35 @@ grep -q '    interval: 3600$' "$PS_OUT"
 ! grep -q 'lazy: false' "$PS_OUT"
 echo "  ok: power-save, low-memory & zero-polling netwatch tests passed"
 
+echo "==> 10. Experimental Rust (meow-rs) engine runtime config & validation tests"
+# Create a mock executable meow binary that echoes meow's real validation message
+mkdir -p "$SANDBOX/bin"
+cat > "$SANDBOX/bin/meow" <<'MOCK'
+#!/bin/sh
+echo "INFO meow: Configuration test passed"
+exit 0
+MOCK
+chmod 755 "$SANDBOX/bin/meow"
+printf 'meow\n' > "$SANDBOX/core_engine"
+printf '0.33.3' > "$SANDBOX/.meow_version"
+printf 'blacklist\n' > "$SANDBOX/perapp_mode"
+printf 'com.example.a\n' > "$SANDBOX/perapp_packages"
+sh -eu -c '
+  . "'"$SANDBOX"'/lib.sh"
+  [ "$(active_engine)" = "meow" ]
+  [ "$(active_bin)" = "'"$SANDBOX"'/bin/meow" ]
+  build_runtime_cfg "'"$SANDBOX"'/run/runtime.meow.yaml" "'"$SANDBOX"'/data/config.yaml" "wlan0"
+  validate_runtime_cfg "'"$SANDBOX"'/run/runtime.meow.yaml"
+'
+MEOW_OUT="$SANDBOX/run/runtime.meow.yaml"
+grep -q '^  outbound-interface: wlan0$' "$MEOW_OUT"
+! grep -q 'exclude-uid:' "$MEOW_OUT"
+! grep -q 'auto-detect-interface:' "$MEOW_OUT"
+rm -f "$SANDBOX/core_engine"
+sh -eu -c '
+  . "'"$SANDBOX"'/lib.sh"
+  [ "$(active_engine)" = "mihomo" ]
+'
+echo "  ok: experimental Rust (meow-rs) engine tests passed"
+
 echo "ALL TESTS PASSED!"

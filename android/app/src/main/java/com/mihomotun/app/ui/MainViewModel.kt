@@ -96,6 +96,9 @@ data class MainUiState(
     val logsText: String = "",
     val coreUpdating: Boolean = false,
     val coreUpdateMsg: String = "",
+    val engineSwitching: Boolean = false,
+    val meowInstalling: Boolean = false,
+    val meowInstallMsg: String = "",
     val powerSampling: Boolean = false,
     val powerCurrent: PowerSample? = null,
     val powerBaseline: PowerSample? = null,
@@ -1202,6 +1205,57 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _state.update { it.copy(updateDownloading = false, updateError = e.message) }
                 showBanner("下载更新失败", e.message, BannerType.ERROR, 4000L)
             }
+        }
+    }
+
+    fun switchEngine(target: String) {
+        if (isDemoMode || _state.value.engineSwitching || _state.value.meowInstalling) return
+        val label = if (target == "meow") "Meow-rs (Rust · 实验性)" else "Mihomo (Go · 稳定)"
+        viewModelScope.launch {
+            _state.update { it.copy(engineSwitching = true) }
+            showBanner("正在切换内核至 $label…", "正在校验配置并平滑重启", BannerType.LOADING)
+            try {
+                val out = RootBridge.setEngine(target)
+                if (out.contains("engine=$target")) {
+                    showBanner("已切换至 $label", type = BannerType.SUCCESS, autoDismissMs = 2800L)
+                } else {
+                    showBanner("切换失败（已自动回退）", out.removePrefix("error:").trim().take(140), BannerType.ERROR, 5000L)
+                }
+                refreshInfo(silent = true)
+                if (_state.value.info.running) loadProxies(silent = true)
+            } finally {
+                _state.update { it.copy(engineSwitching = false) }
+            }
+        }
+    }
+
+    fun installMeowEngine() {
+        if (isDemoMode || _state.value.meowInstalling) return
+        viewModelScope.launch {
+            _state.update { it.copy(meowInstalling = true, meowInstallMsg = "正在查询 meow-rs 最新版本…") }
+            showBanner("开始下载 Meow-rs (Rust · 实验性)…", "约 9.4 MB，请保持网络连接", BannerType.LOADING)
+            RootBridge.startInstallMeow()
+            repeat(90) {
+                delay(2000)
+                val tail = RootBridge.readMeowInstallTail()
+                if (tail.isNotBlank()) {
+                    val lastLine = tail.lines().lastOrNull { it.isNotBlank() }.orEmpty()
+                    _state.update { it.copy(meowInstallMsg = lastLine) }
+                    if (tail.contains("installed:")) {
+                        _state.update { it.copy(meowInstalling = false) }
+                        showBanner("Meow-rs 安装完成", "现在可点击上方切换到 Rust 实验性内核", BannerType.SUCCESS, 3600L)
+                        refreshInfo(silent = true)
+                        return@launch
+                    }
+                    if (tail.contains("failed:")) {
+                        _state.update { it.copy(meowInstalling = false) }
+                        showBanner("Meow-rs 下载/安装失败", lastLine, BannerType.ERROR, 4500L)
+                        return@launch
+                    }
+                }
+            }
+            _state.update { it.copy(meowInstalling = false, meowInstallMsg = "下载超时，请检查网络后重试") }
+            showBanner("Meow-rs 下载超时", type = BannerType.WARNING)
         }
     }
 

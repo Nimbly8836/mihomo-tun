@@ -31,6 +31,11 @@ fi
 
 DIR=/data/adb/mihomo_tun
 BIN=$DIR/bin/mihomo
+BIN_MIHOMO=$DIR/bin/mihomo
+BIN_MEOW=$DIR/bin/meow
+ENGINE_FILE=$DIR/core_engine
+MEOW_VER_FILE=$DIR/.meow_version
+MEOW_LOG=$DIR/logs/meow_install.log
 DATA=$DIR/data
 CFG=$DATA/config.yaml
 RUN_DIR=$DIR/run
@@ -143,12 +148,29 @@ refresh_runtime_vars() {
 
 refresh_runtime_vars
 
+active_engine() {
+  _eng="$(cat "$ENGINE_FILE" 2>/dev/null | tr -d '\r\n ')"
+  if [ "$_eng" = "meow" ] && [ -x "$BIN_MEOW" ]; then
+    echo "meow"
+  else
+    echo "mihomo"
+  fi
+}
+
+active_bin() {
+  if [ "$(active_engine)" = "meow" ]; then
+    echo "$BIN_MEOW"
+  else
+    echo "$BIN_MIHOMO"
+  fi
+}
+
 is_running() {
   [ -f "$PIDF" ] || return 1
   P=$(cat "$PIDF" 2>/dev/null)
   [ -n "$P" ] || return 1
   kill -0 "$P" 2>/dev/null || return 1
-  tr '\0' ' ' < "/proc/$P/cmdline" 2>/dev/null | grep -q mihomo || return 1
+  tr '\0' ' ' < "/proc/$P/cmdline" 2>/dev/null | grep -Eq 'mihomo|meow' || return 1
   return 0
 }
 
@@ -417,6 +439,12 @@ perapp_apply() {
     echo "applied"
     return 0
   fi
+  if [ "$(active_engine)" = "meow" ]; then
+    sync_meow_perapp_rules
+    raw_http DELETE /connections "" 3 >/dev/null 2>&1 || true
+    echo "applied"
+    return 0
+  fi
   # If turning per-app off and the user's own config.yaml explicitly defines include-uid/exclude-uid,
   # fall back to full reload so user's original UID rules are restored.
   if [ "$(perapp_mode)" = "off" ] && grep -qE '^[[:space:]]+(include|exclude)-uid:' "$CFG" 2>/dev/null; then
@@ -428,6 +456,7 @@ perapp_apply() {
   case "$_pcode" in
     200|204)
       sync_self_bypass
+      sync_meow_perapp_rules
       sync_ipv6
       sync_tether
       raw_http DELETE /connections "" 3 >/dev/null 2>&1 || true
@@ -539,9 +568,20 @@ build_runtime_cfg() {
 
   PMODE="$(perapp_mode)"
   PUIDS_CSV="$(resolve_perapp_uids | paste -sd, - 2>/dev/null || resolve_perapp_uids | tr '\n' ',' | sed 's/,$//')"
+  IS_MEOW=0
+  MEOW_UPLINK=""
+  if [ "$(active_engine)" = "meow" ]; then
+    IS_MEOW=1
+    MEOW_UPLINK="${3:-$(default_uplink_iface 2>/dev/null || true)}"
+  fi
   APPLY_UIDS=0
   UID_KEY=""
-  if [ "$PMODE" = "blacklist" ] && [ -n "$PUIDS_CSV" ]; then
+  if [ "$IS_MEOW" -eq 1 ]; then
+    # meow-rs uses kernel ip rule pref 9190/9195 for per-app UID routing; strip mihomo UID keys
+    APPLY_UIDS=1
+    UID_KEY=""
+    PUIDS_CSV=""
+  elif [ "$PMODE" = "blacklist" ] && [ -n "$PUIDS_CSV" ]; then
     APPLY_UIDS=1
     UID_KEY="exclude-uid"
   elif [ "$PMODE" = "whitelist" ] && [ -n "$PUIDS_CSV" ]; then
@@ -577,9 +617,11 @@ build_runtime_cfg() {
     -v apply_uids="$APPLY_UIDS" \
     -v uid_key="$UID_KEY" \
     -v puids_csv="$PUIDS_CSV" \
+    -v is_meow="$IS_MEOW" \
+    -v meow_uplink="$MEOW_UPLINK" \
   '
     function emit_uids(ind,    n, arr, i) {
-      if (apply_uids != 1 || puids_csv == "") return
+      if (apply_uids != 1 || puids_csv == "" || uid_key == "") return
       printf "%s%s:\n", ind, uid_key
       n = split(puids_csv, arr, ",")
       for (i = 1; i <= n; i++) if (arr[i] != "") printf "%s  - %s\n", ind, arr[i]
@@ -588,12 +630,14 @@ build_runtime_cfg() {
       if (!t_en) printf "%senable: true\n", t_ind
       if (!t_dev) printf "%sdevice: %s\n", t_ind, (ov_tun_device != "config" ? ov_tun_device : "mihomo0")
       if (!t_ar) printf "%sauto-route: true\n", t_ind
-      if (!t_ad) printf "%sauto-detect-interface: false\n", t_ind
+      if (is_meow == 1 && meow_uplink != "" && !t_obif) printf "%soutbound-interface: %s\n", t_ind, meow_uplink
+      if (is_meow != 1 && !t_ad) printf "%sauto-detect-interface: false\n", t_ind
       if (!t_dns) {
-        printf "%sdns-hijack:\n%s  - any:53\n%s  - tcp://any:53\n", t_ind, t_ind, t_ind
+        if (is_meow == 1) printf "%sdns-hijack:\n%s  - any:53\n", t_ind, t_ind
+        else printf "%sdns-hijack:\n%s  - any:53\n%s  - tcp://any:53\n", t_ind, t_ind, t_ind
       }
       if (ov_tun_stack != "config" && !t_stk) printf "%sstack: %s\n", t_ind, ov_tun_stack
-      if (ov_strict_route != "config" && !t_sr) printf "%sstrict-route: %s\n", t_ind, ov_strict_route
+      if (is_meow != 1 && ov_strict_route != "config" && !t_sr) printf "%sstrict-route: %s\n", t_ind, ov_strict_route
       if (ov_tun_mtu != "config" && !t_mtu) printf "%smtu: %s\n", t_ind, ov_tun_mtu
       emit_uids(t_ind)
     }
@@ -635,7 +679,7 @@ build_runtime_cfg() {
         print "geodata-loader: memconservative"
       }
       in_tun = 0; in_dns = 0; in_ps_sec = 0; skip_uid = 0
-      t_en=0; t_ar=0; t_ad=0; t_dev=0; t_dns=0; t_stk=0; t_sr=0; t_mtu=0; t_ind="  "; t_ind_set=0
+      t_en=0; t_ar=0; t_ad=0; t_dev=0; t_dns=0; t_stk=0; t_sr=0; t_mtu=0; t_obif=0; t_ind="  "; t_ind_set=0
       d_en=0; d_ns=0; d_mode=0; d_ind="  "; d_ind_set=0
     }
     function apply_power_save_line(s,    pre, rest, num_s, num_v, out_s) {
@@ -676,7 +720,15 @@ build_runtime_cfg() {
             }
             if (index(line, t_ind "enable:") == 1) { t_en=1; print t_ind "enable: true"; next }
             if (index(line, t_ind "auto-route:") == 1) { t_ar=1; print t_ind "auto-route: true"; next }
-            if (index(line, t_ind "auto-detect-interface:") == 1) { t_ad=1; print t_ind "auto-detect-interface: false"; next }
+            if (index(line, t_ind "outbound-interface:") == 1) {
+              if (is_meow == 1 && meow_uplink != "") { t_obif=1; print t_ind "outbound-interface: " meow_uplink; next }
+              t_obif=1; print line; next
+            }
+            if (index(line, t_ind "auto-detect-interface:") == 1) {
+              t_ad=1
+              if (is_meow == 1) next
+              print t_ind "auto-detect-interface: false"; next
+            }
             if (index(line, t_ind "device:") == 1) {
               t_dev=1
               print (ov_tun_device != "config" ? t_ind "device: " ov_tun_device : line)
@@ -776,11 +828,12 @@ build_runtime_cfg() {
         print "  stack: " eff_stack
         print "  device: " eff_dev
         print "  auto-route: true"
-        print "  auto-detect-interface: false"
-        if (ov_strict_route != "config") print "  strict-route: " ov_strict_route
+        if (is_meow == 1 && meow_uplink != "") print "  outbound-interface: " meow_uplink
+        if (is_meow != 1) print "  auto-detect-interface: false"
+        if (is_meow != 1 && ov_strict_route != "config") print "  strict-route: " ov_strict_route
         print "  dns-hijack:"
         print "    - any:53"
-        print "    - tcp://any:53"
+        if (is_meow != 1) print "    - tcp://any:53"
         print "  mtu: " eff_mtu
         emit_uids("  ")
       }
@@ -826,10 +879,11 @@ build_runtime_cfg() {
 
 validate_runtime_cfg() {
   CAND="${1:-$RUN_CFG}"
-  [ -x "$BIN" ] || { echo "error: binary missing: $BIN" >&2; return 1; }
-  VOUT=$("$BIN" -t -d "$DATA" -f "$CAND" 2>&1)
+  _vbin="$(active_bin)"
+  [ -x "$_vbin" ] || { echo "error: binary missing: $_vbin" >&2; return 1; }
+  VOUT=$("$_vbin" -t -d "$DATA" -f "$CAND" 2>&1)
   VRC=$?
-  if [ "$VRC" -ne 0 ] || ! printf '%s\n' "$VOUT" | grep -q "test is successful"; then
+  if [ "$VRC" -ne 0 ] || ! printf '%s\n' "$VOUT" | grep -Eq "test is successful|Configuration test passed"; then
     VCLEAN=$(printf '%s\n' "$VOUT" | sed -E 's#https?://[^[:space:]"'\'']+#<url>#g')
     VSUM=$(printf '%s\n' "$VCLEAN" | grep -iE 'fatal|error' | head -n 1 | tr '\r\n' ' ')
     [ -z "$VSUM" ] && VSUM="config validation failed (rc=$VRC)"
@@ -850,34 +904,70 @@ cleanup_netprobe() {
   return 0
 }
 
+cleanup_meow_perapp_rules() {
+  for p in 9190 9195; do
+    while ip rule del pref "$p" 2>/dev/null; do :; done
+    while ip -6 rule del pref "$p" 2>/dev/null; do :; done
+  done
+  return 0
+}
+
+sync_meow_perapp_rules() {
+  cleanup_meow_perapp_rules
+  [ "$(active_engine)" = "meow" ] || return 0
+  is_running || return 0
+  _pm="$(perapp_mode)"
+  [ "$_pm" = "off" ] && return 0
+  _uids="$(resolve_perapp_uids)"
+  [ -n "$_uids" ] || return 0
+  ip rule show 2>/dev/null | grep -q '^9206:' || ip rule add pref 9206 nop 2>/dev/null || true
+  ip -6 rule show 2>/dev/null | grep -q '^9206:' || ip -6 rule add pref 9206 nop 2>/dev/null || true
+  if [ "$_pm" = "blacklist" ]; then
+    for _u in $_uids; do
+      ip rule add pref 9190 uidrange "${_u}-${_u}" goto 9206 2>/dev/null || true
+      ip -6 rule add pref 9190 uidrange "${_u}-${_u}" goto 9206 2>/dev/null || true
+    done
+  elif [ "$_pm" = "whitelist" ]; then
+    for _u in $_uids; do
+      ip rule add pref 9190 uidrange "${_u}-${_u}" goto 9200 2>/dev/null || true
+      ip -6 rule add pref 9190 uidrange "${_u}-${_u}" goto 9200 2>/dev/null || true
+    done
+    ip rule add pref 9195 from all goto 9206 2>/dev/null || true
+    ip -6 rule add pref 9195 from all goto 9206 2>/dev/null || true
+  fi
+  return 0
+}
+
 cleanup_rules() {
   guard=0
   while [ $guard -lt 80 ]; do
     guard=$((guard+1))
-    pref=$(ip rule show 2>/dev/null | sed -n 's/^\([0-9][0-9]*\):.*lookup 2022.*/\1/p' | head -n 1)
+    pref=$(ip rule show 2>/dev/null | sed -n 's/^\([0-9][0-9]*\):.*lookup \(2022\|1835364215\).*/\1/p' | head -n 1)
     [ -n "$pref" ] || break
     ip rule del pref "$pref" 2>/dev/null || break
   done
-  for p in 8920 9000 9001 9010 9020; do
+  for p in 8920 9000 9001 9010 9020 9190 9195 9199 9200 9201 9202 9203 9204 9205 9206; do
     while ip rule del pref "$p" 2>/dev/null; do :; done
   done
   ip route flush table 2022 2>/dev/null
+  ip route flush table 1835364215 2>/dev/null
 
   guard=0
   while [ $guard -lt 80 ]; do
     guard=$((guard+1))
-    pref=$(ip -6 rule show 2>/dev/null | sed -n 's/^\([0-9][0-9]*\):.*lookup 2022.*/\1/p' | head -n 1)
+    pref=$(ip -6 rule show 2>/dev/null | sed -n 's/^\([0-9][0-9]*\):.*lookup \(2022\|1835364215\).*/\1/p' | head -n 1)
     [ -n "$pref" ] || break
     ip -6 rule del pref "$pref" 2>/dev/null || break
   done
-  for p in 8920 9000 9001 9010 9020; do
+  for p in 8920 9000 9001 9010 9020 9190 9195 9199 9200 9201 9202 9203 9204 9205 9206; do
     while ip -6 rule del pref "$p" 2>/dev/null; do :; done
   done
   ip -6 route flush table 2022 2>/dev/null
+  ip -6 route flush table 1835364215 2>/dev/null
 
   ip link set "$TUN" down 2>/dev/null
   ip link del "$TUN" 2>/dev/null
-  for _td in mihomo0 eth9 ccmni9; do
+  for _td in mihomo0 eth9 ccmni9 meow-tun; do
     if [ "$TUN" != "$_td" ]; then
       ip -d link show "$_td" 2>/dev/null | grep -q 'tun' && {
         ip link set "$_td" down 2>/dev/null
@@ -905,15 +995,17 @@ tun_nop_pref() {
 # updateTun() and eliminates the startup race where proxy-providers / rule-providers /
 # DoH DNS queries hit 9000: lookup 2022 and fail with ENETUNREACH.
 preinstall_self_bypass() {
+  _nop_p=9020
+  [ "$(active_engine)" = "meow" ] && _nop_p=9206
   while ip rule del pref 8920 2>/dev/null; do :; done
-  while ip rule del pref 9020 2>/dev/null; do :; done
-  if ip rule add pref 9020 nop 2>/dev/null; then
-    ip rule add pref 8920 fwmark "$SELF_MARK/$SELF_MARK" goto 9020 2>/dev/null || true
+  while ip rule del pref "$_nop_p" 2>/dev/null; do :; done
+  if ip rule add pref "$_nop_p" nop 2>/dev/null; then
+    ip rule add pref 8920 fwmark "$SELF_MARK/$SELF_MARK" goto "$_nop_p" 2>/dev/null || true
   fi
   while ip -6 rule del pref 8920 2>/dev/null; do :; done
-  while ip -6 rule del pref 9020 2>/dev/null; do :; done
-  if ip -6 rule add pref 9020 nop 2>/dev/null; then
-    ip -6 rule add pref 8920 fwmark "$SELF_MARK/$SELF_MARK" goto 9020 2>/dev/null || true
+  while ip -6 rule del pref "$_nop_p" 2>/dev/null; do :; done
+  if ip -6 rule add pref "$_nop_p" nop 2>/dev/null; then
+    ip -6 rule add pref 8920 fwmark "$SELF_MARK/$SELF_MARK" goto "$_nop_p" 2>/dev/null || true
   fi
   return 0
 }
@@ -1352,6 +1444,16 @@ rebind_uplink() {
   cur_if="$1"; cur_ip="$2"; live_cfg="$3"; reason="$4"; use_mark="${5:-0}"
   is_valid_uplink_name "$cur_if" || return 1
   [ -n "$cur_ip" ] || return 1
+  if [ "$(active_engine)" = "meow" ]; then
+    build_runtime_cfg "$RUN_CFG.tmp" "$CFG" "$cur_if" >/dev/null 2>&1 && mv -f "$RUN_CFG.tmp" "$RUN_CFG"
+    raw_http PUT "/configs?force=true" "{\"path\":\"$RUN_CFG\"}" 12 >/dev/null 2>&1 || true
+    sync_self_bypass
+    sync_meow_perapp_rules
+    raw_http DELETE /connections "" >/dev/null 2>&1 || true
+    printf '%s' "${cur_if}|${cur_ip}" > "$LAST_UPLINK_FILE" 2>/dev/null
+    echo "level=info msg=\"[netwatch] meow $reason on $cur_if ($cur_ip)\"" >> "$LOGF"
+    return 0
+  fi
   live_mode="$(extract_json_mode "$live_cfg")"
   live_if="$(printf '%s' "$live_cfg" | sed -n 's/.*"interface-name":"\([^"]*\)".*/\1/p')"
   if [ "$live_mode" != "direct" ] && [ "$reason" = "handoff" ] &&
@@ -1517,15 +1619,19 @@ netwatch_loop() {
 supervise_core() {
   _sc_cfg="$1"
   cd "$DATA" || exit 1
-  case "$(ov_get low_memory)" in
-    balanced)
-      export GOGC=30 GOMEMLIMIT=48MiB GOMAXPROCS=2
-      ;;
-    strict)
-      export GOGC=20 GOMEMLIMIT=32MiB GOMAXPROCS=2
-      ;;
-  esac
-  "$BIN" -d "$DATA" -f "$_sc_cfg" >> "$LOGF" 2>&1 &
+  if [ "$(active_engine)" = "meow" ]; then
+    "$BIN_MEOW" -d "$DATA" -f "$_sc_cfg" --pin-routing-mark >> "$LOGF" 2>&1 &
+  else
+    case "$(ov_get low_memory)" in
+      balanced)
+        export GOGC=30 GOMEMLIMIT=48MiB GOMAXPROCS=2
+        ;;
+      strict)
+        export GOGC=20 GOMEMLIMIT=32MiB GOMAXPROCS=2
+        ;;
+    esac
+    "$BIN_MIHOMO" -d "$DATA" -f "$_sc_cfg" >> "$LOGF" 2>&1 &
+  fi
   _cpid=$!
   echo "$_cpid" > "$PIDF"
   wait "$_cpid"
@@ -1581,7 +1687,7 @@ pin_uplink() {
 wait_tun_rules() {
   wt=0
   while [ $wt -lt 30 ]; do
-    ip rule show 2>/dev/null | grep -qE 'from all nop|^9010:' && return 0
+    ip rule show 2>/dev/null | grep -qE 'from all nop|^9010:|^920[1-5]:|1835364215' && return 0
     sleep 0.1
     wt=$((wt+1))
   done
@@ -1655,6 +1761,7 @@ start() {
     if grep -q "RESTful API listening" "$LOGF" 2>/dev/null || { [ $((i % 4)) -eq 3 ] && raw_http GET /version "" | grep -q '"version"'; }; then
       wait_tun_rules
       sync_self_bypass
+      sync_meow_perapp_rules
       block_tun_ipv6
       pin_uplink 1
       sync_tether
@@ -1676,6 +1783,7 @@ start() {
   done
   wait_tun_rules
   sync_self_bypass
+  sync_meow_perapp_rules
   block_tun_ipv6
   pin_uplink 1
   sync_tether
@@ -1703,7 +1811,8 @@ stop() {
     kill -TERM "$(cat "$SUP_PIDF" 2>/dev/null)" 2>/dev/null || true
     rm -f "$SUP_PIDF"
   fi
-  pkill -TERM -f "$BIN" 2>/dev/null
+  pkill -TERM -f "$BIN_MIHOMO" 2>/dev/null
+  pkill -TERM -f "$BIN_MEOW" 2>/dev/null
   sleep 0.2
   cleanup_tether
   cleanup_ipv6
@@ -1741,6 +1850,7 @@ reload_cfg() {
   case "$_rc_code" in
     200|204)
       sync_self_bypass
+      sync_meow_perapp_rules
       sync_ipv6
       pin_uplink
       sync_tether
@@ -1803,6 +1913,105 @@ set_mode() {
   esac
 }
 
+set_engine() {
+  _target="$1"
+  case "$_target" in
+    mihomo|meow) ;;
+    *) echo "error: invalid engine: $_target" >&2; return 1 ;;
+  esac
+  if [ "$_target" = "meow" ] && [ ! -x "$BIN_MEOW" ]; then
+    echo "error: 请先下载安装 Meow-rs (Rust) 实验性内核" >&2
+    return 1
+  fi
+  if [ "$_target" = "mihomo" ] && [ ! -x "$BIN_MIHOMO" ]; then
+    echo "error: mihomo 内核文件缺失" >&2
+    return 1
+  fi
+
+  _prev="$(active_engine)"
+  _was_running=0
+  is_running && _was_running=1
+  printf '%s\n' "$_target" > "$ENGINE_FILE"
+
+  CAND="$RUN_DIR/runtime.eng.yaml"
+  if ! build_runtime_cfg "$CAND" || ! validate_runtime_cfg "$CAND"; then
+    rm -f "$CAND"
+    printf '%s\n' "$_prev" > "$ENGINE_FILE"
+    echo "error: 配置未通过 $_target 校验，已自动保留 $_prev" >&2
+    return 1
+  fi
+  rm -f "$CAND"
+
+  if [ "$_was_running" -eq 1 ]; then
+    stop >/dev/null
+    sleep 0.3
+    if ! start >/dev/null; then
+      printf '%s\n' "$_prev" > "$ENGINE_FILE"
+      stop >/dev/null 2>&1 || true
+      start >/dev/null 2>&1 || true
+      echo "error: $_target 启动失败，已自动回退至 $_prev" >&2
+      return 1
+    fi
+  fi
+  echo "engine=$_target"
+  return 0
+}
+
+install_meow_cmd() {
+  mkdir -p "$DIR/bin" "$DIR/logs" "$RUN_DIR" 2>/dev/null
+  : > "$MEOW_LOG"
+  _log() { printf '[%s] %s\n' "$(date '+%H:%M:%S' 2>/dev/null)" "$1" >> "$MEOW_LOG"; }
+  _log "正在查询 meow-rs 最新版本…"
+  _tag=""
+  if command -v curl >/dev/null 2>&1; then
+    _tag="$(curl -fsSL -m 12 "https://api.github.com/repos/meow-rs/meow-rs/releases/latest" 2>/dev/null | sed -n 's/.*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
+  elif command -v wget >/dev/null 2>&1; then
+    _tag="$(wget -q -T 12 -O - "https://api.github.com/repos/meow-rs/meow-rs/releases/latest" 2>/dev/null | sed -n 's/.*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
+  fi
+  [ -n "$_tag" ] || _tag="v0.33.3"
+  _url="https://github.com/meow-rs/meow-rs/releases/download/${_tag}/meow-${_tag}-aarch64-unknown-linux-musl.tar.gz"
+  _tmp="$RUN_DIR/meow_dl"
+  rm -rf "$_tmp" && mkdir -p "$_tmp"
+  _log "正在下载 meow-rs ${_tag} (~9.4 MB)…"
+  _dl_ok=0
+  if command -v curl >/dev/null 2>&1; then
+    curl -fL --retry 2 -m 180 -o "$_tmp/meow.tar.gz" "$_url" 2>>"$MEOW_LOG" && _dl_ok=1
+  elif command -v wget >/dev/null 2>&1; then
+    wget -q -T 180 -O "$_tmp/meow.tar.gz" "$_url" 2>>"$MEOW_LOG" && _dl_ok=1
+  fi
+  if [ "$_dl_ok" -ne 1 ] || [ ! -s "$_tmp/meow.tar.gz" ]; then
+    rm -rf "$_tmp"
+    _log "failed: 下载失败，请检查网络连接（需访问 GitHub）"
+    return 1
+  fi
+  _log "正在解压并校验二进制…"
+  if ! tar -xzf "$_tmp/meow.tar.gz" -C "$_tmp" 2>>"$MEOW_LOG"; then
+    rm -rf "$_tmp"
+    _log "failed: 解压 tar.gz 失败"
+    return 1
+  fi
+  _found="$(find "$_tmp" -type f -name 'meow' 2>/dev/null | head -n 1)"
+  if [ -z "$_found" ] || [ ! -s "$_found" ]; then
+    rm -rf "$_tmp"
+    _log "failed: 压缩包中未找到 meow 可执行文件"
+    return 1
+  fi
+  chmod 755 "$_found"
+  _ver_out="$("$_found" -V 2>&1 || true)"
+  if ! printf '%s' "$_ver_out" | grep -qi 'meow'; then
+    rm -rf "$_tmp"
+    _log "failed: 二进制架构不兼容或校验失败 ($_ver_out)"
+    return 1
+  fi
+  mv -f "$_found" "$BIN_MEOW.new"
+  chmod 755 "$BIN_MEOW.new"
+  mv -f "$BIN_MEOW.new" "$BIN_MEOW"
+  printf '%s' "${_tag#v}" > "$MEOW_VER_FILE"
+  rm -rf "$_tmp"
+  _log "installed: meow-rs ${_tag} 已就绪"
+  return 0
+}
+
 # Single ultra-fast status snapshot for WebUI (avoids dozens of su+curl calls).
 print_info() {
   running=0
@@ -1811,7 +2020,12 @@ print_info() {
   [ "$running" -eq 1 ] && [ -f "$RUN_DIR/paused" ] && paused=1
   mode="$(sed -n 's/^mode:[[:space:]]*//p' "$CFG" 2>/dev/null | head -n 1 | sed 's/[[:space:]]*#.*$//' | tr -d "\"'\r " | tr 'A-Z' 'a-z')"
   case "$mode" in rule|global|direct) ;; *) mode="rule" ;; esac
-  ver="$(cat "$DIR/.version" 2>/dev/null | tr -d '\r\n ')"
+  _eng="$(active_engine)"
+  if [ "$_eng" = "meow" ]; then
+    ver="$(cat "$MEOW_VER_FILE" 2>/dev/null | tr -d '\r\n ')"
+  else
+    ver="$(cat "$DIR/.version" 2>/dev/null | tr -d '\r\n ')"
+  fi
   stack="mixed"
   routing="未运行"
   if [ "$running" -eq 1 ]; then
@@ -1823,7 +2037,9 @@ print_info() {
     [ -n "$st" ] && stack="$st"
     live_if="$(printf '%s' "$live_cfg" | sed -n 's/.*"interface-name":[[:space:]]*"\([^"]*\)".*/\1/p')"
     r4="$(ip rule show 2>/dev/null)"
-    if has_self_bypass "$r4" "" && [ -z "$live_if" ]; then
+    if [ "$_eng" = "meow" ]; then
+      routing="Rust TUN (实验性)"
+    elif has_self_bypass "$r4" "" && [ -z "$live_if" ]; then
       routing="标记零延迟跟随"
     elif [ -n "$live_if" ]; then
       routing="显式绑定 $live_if"
@@ -1834,6 +2050,9 @@ print_info() {
   echo "running=$running"
   echo "paused=$paused"
   echo "mode=$mode"
+  echo "engine=$_eng"
+  echo "meow_installed=$([ -x "$BIN_MEOW" ] && echo 1 || echo 0)"
+  echo "meow_version=$(cat "$MEOW_VER_FILE" 2>/dev/null | tr -d '\r\n ')"
   echo "version=$ver"
   echo "port=$(cfg_port)"
   echo "secret=$(cfg_secret)"
@@ -2305,7 +2524,7 @@ print_diag() {
   tifs="$(tether_ifaces | tr '\n' ',' | sed 's/,$//')"
   ipv6blk="$(ip6tables -C OUTPUT -o "$TUN" -j REJECT --reject-with icmp6-port-unreachable 2>/dev/null && echo active || echo off)"
   logkb="$(( $(wc -c < "$LOGF" 2>/dev/null || echo 0) / 1024 ))"
-  echo "内核版本: $(cat "$DIR/.version" 2>/dev/null || echo '-')"
+  echo "内核引擎: $(active_engine) (mihomo: $(cat "$DIR/.version" 2>/dev/null || echo '-') · meow-rs: $([ -x "$BIN_MEOW" ] && cat "$MEOW_VER_FILE" 2>/dev/null || echo '未安装'))"
   echo "运行状态: $(is_running && ([ -f "$RUN_DIR/paused" ] && echo '已暂停' || echo '运行中') || echo '已停止')"
   echo "配置文件: $CFG ($(wc -c < "$CFG" 2>/dev/null | tr -d ' ') B) · runtime: $([ -f "$RUN_CFG" ] && wc -c < "$RUN_CFG" 2>/dev/null | tr -d ' ' || echo 0) B"
   echo "控制器: 127.0.0.1:$(cfg_port) (external-ui: $(cfg_external_ui | sed 's/^$/无/'))"
@@ -2363,6 +2582,8 @@ case "$1" in
     fi
     ;;
   info) print_info ;;
+  engine) set_engine "$2" ;;
+  install_meow) install_meow_cmd ;;
   overrides_get) overrides_get ;;
   overrides_apply) overrides_apply ;;
   perapp_apply) perapp_apply ;;
