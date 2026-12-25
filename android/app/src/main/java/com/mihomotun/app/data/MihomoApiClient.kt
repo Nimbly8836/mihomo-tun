@@ -281,8 +281,13 @@ object MihomoApiClient {
                 }
             }
 
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                close()
+            }
+
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 trySend(0L to 0L)
+                close()
             }
         })
         awaitClose { ws.close(1000, null) }
@@ -295,12 +300,17 @@ object MihomoApiClient {
             override fun onMessage(webSocket: WebSocket, text: String) {
                 runCatching {
                     val j = JSONObject(text)
-                    trySend(j.optLong("inuse", 0L))
+                    val inuse = j.optLong("inuse", 0L)
+                    if (inuse > 0L) trySend(inuse)
                 }
             }
 
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                close()
+            }
+
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                trySend(0L)
+                close()
             }
         })
         awaitClose { ws.close(1000, null) }

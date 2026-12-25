@@ -43,6 +43,7 @@ enum class PerAppMode(val wire: String, val label: String) {
 data class SystemInfo(
     val running: Boolean = false,
     val paused: Boolean = false,
+    val memBytes: Long = 0L,
     val mode: ProxyMode = ProxyMode.RULE,
     val version: String = "",
     val port: Int = 9090,

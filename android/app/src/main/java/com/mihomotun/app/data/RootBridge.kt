@@ -71,6 +71,7 @@ object RootBridge {
         return SystemInfo(
             running = kv["running"] == "1",
             paused = kv["paused"] == "1",
+            memBytes = (kv["mem_kb"]?.toLongOrNull() ?: 0L) * 1024L,
             mode = ProxyMode.fromWire(kv["mode"]),
             version = kv["version"].orEmpty(),
             port = kv["port"]?.toIntOrNull() ?: 9090,

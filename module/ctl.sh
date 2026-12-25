@@ -1833,6 +1833,13 @@ print_info() {
   fi
   echo "running=$running"
   echo "paused=$paused"
+  mem_kb=0
+  if [ "$running" -eq 1 ]; then
+    _mpid="$(cat "$PID_FILE" 2>/dev/null | tr -d '\r\n ')"
+    [ -n "$_mpid" ] && [ -r "/proc/$_mpid/status" ] && mem_kb="$(awk '/^VmRSS:/{print $2; exit}' "/proc/$_mpid/status" 2>/dev/null)"
+    case "$mem_kb" in ''|*[!0-9]*) mem_kb=0 ;; esac
+  fi
+  echo "mem_kb=$mem_kb"
   echo "mode=$mode"
   echo "version=$ver"
   echo "port=$(cfg_port)"

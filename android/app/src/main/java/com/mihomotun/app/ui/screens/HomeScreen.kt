@@ -220,18 +220,19 @@ fun HomeScreen(
             )
         }
 
-        // 2. 2-Column Bento Preview Grid (Traffic Sparkline + Core Telemetry)
+        // 2. 2-Column Bento Preview Grid (Live Traffic Sparkline + Memory & Core Preview)
         item(key = "bento_preview") {
+            val liveMemBytes = state.telemetry.memoryBytes.takeIf { it > 0L } ?: info.memBytes
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(IntrinsicSize.Min),
+                    .height(IntrinsicSize.Max),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 // Left Bento: Live Traffic + Sparkline
                 Card(
                     modifier = Modifier
-                        .weight(1.15f)
+                        .weight(1f)
                         .fillMaxHeight(),
                     shape = RoundedCornerShape(18.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -239,49 +240,45 @@ fun HomeScreen(
                 ) {
                     Column(
                         modifier = Modifier
-                            .fillMaxSize()
+                            .fillMaxWidth()
                             .padding(14.dp),
-                        verticalArrangement = Arrangement.SpaceBetween
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(
-                                text = "实时流量",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                text = "↓ ${if (info.running) Formatters.formatSpeed(state.telemetry.downBytesPerSec) else "--"}",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "↑ ${if (info.running) Formatters.formatSpeed(state.telemetry.upBytesPerSec) else "--"}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-
-                        Spacer(Modifier.height(10.dp))
-
+                        Text(
+                            text = "实时流量",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "↓ ${if (info.running) Formatters.formatSpeed(state.telemetry.downBytesPerSec) else "--"}",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "↑ ${if (info.running) Formatters.formatSpeed(state.telemetry.upBytesPerSec) else "--"}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(Modifier.height(6.dp))
                         SpeedSparkline(
                             samples = state.speedHistory,
                             active = connected,
                             lineColor = if (connected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(42.dp)
+                                .height(36.dp)
                         )
                     }
                 }
 
-                // Right Bento: Runtime Preview Metrics
+                // Right Bento: Memory Consumption & Runtime Preview
                 Card(
                     modifier = Modifier
-                        .weight(0.85f)
+                        .weight(1f)
                         .fillMaxHeight(),
                     shape = RoundedCornerShape(18.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -289,24 +286,29 @@ fun HomeScreen(
                 ) {
                     Column(
                         modifier = Modifier
-                            .fillMaxSize()
+                            .fillMaxWidth()
                             .padding(14.dp),
-                        verticalArrangement = Arrangement.SpaceBetween
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
-                            text = "内核预览",
+                            text = "内存消耗",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Spacer(Modifier.height(8.dp))
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            PreviewMetricRow(
-                                label = "内存",
-                                value = if (info.running) Formatters.formatBytes(state.telemetry.memoryBytes) else "--"
-                            )
-                            PreviewMetricRow(label = "网卡", value = info.tunDev)
-                            PreviewMetricRow(label = "分应用", value = perAppSummary)
-                        }
+                        Text(
+                            text = when {
+                                !info.running -> "--"
+                                liveMemBytes > 0L -> Formatters.formatBytes(liveMemBytes)
+                                else -> "读取中…"
+                            },
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        PreviewMetricRow(label = "网卡", value = info.tunDev)
+                        PreviewMetricRow(label = "分应用", value = perAppSummary)
                     }
                 }
             }
@@ -852,8 +854,10 @@ private fun PreviewMetricRow(label: String, value: String) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1
         )
+        Spacer(Modifier.width(6.dp))
         Text(
             text = value,
             style = MaterialTheme.typography.bodySmall,

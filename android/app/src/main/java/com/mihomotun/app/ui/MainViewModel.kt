@@ -37,6 +37,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -200,6 +201,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 info = SystemInfo(
                     running = true,
                     paused = false,
+                    memBytes = 40_370_176L,
                     mode = ProxyMode.RULE,
                     version = "v1.19.35",
                     port = 9090,
@@ -378,7 +380,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         refreshing = false
                     )
                 }
-                syncTelemetryStream(info)
+                syncTelemetryStream(info, forceReconnect = !silent)
                 if (!silent) showBanner("状态已刷新", type = BannerType.SUCCESS, autoDismissMs = 1800L)
             } catch (e: Throwable) {
                 _state.update { it.copy(refreshing = false) }
@@ -387,7 +389,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun syncTelemetryStream(info: SystemInfo) {
+    private fun syncTelemetryStream(info: SystemInfo, forceReconnect: Boolean = false) {
         if (!info.running) {
             trafficJob?.cancel()
             memoryJob?.cancel()
@@ -396,24 +398,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val target = info.port to info.secret
-        if (telemetryTarget == target && trafficJob?.isActive == true) return
+        val bothAlive = trafficJob?.isActive == true && memoryJob?.isActive == true
+        if (!forceReconnect && telemetryTarget == target && bothAlive) return
         telemetryTarget = target
         trafficJob?.cancel()
         memoryJob?.cancel()
         trafficJob = viewModelScope.launch {
-            MihomoApiClient.observeTraffic(info.port, info.secret).collect { (up, down) ->
-                _state.update { cur ->
-                    val nextHistory = (cur.speedHistory + (up to down)).takeLast(24)
-                    cur.copy(
-                        telemetry = cur.telemetry.copy(upBytesPerSec = up, downBytesPerSec = down),
-                        speedHistory = nextHistory
-                    )
+            while (isActive) {
+                runCatching {
+                    MihomoApiClient.observeTraffic(info.port, info.secret).collect { (up, down) ->
+                        _state.update { cur ->
+                            val nextHistory = (cur.speedHistory + (up to down)).takeLast(24)
+                            cur.copy(
+                                telemetry = cur.telemetry.copy(upBytesPerSec = up, downBytesPerSec = down),
+                                speedHistory = nextHistory
+                            )
+                        }
+                    }
                 }
+                delay(2000L)
             }
         }
         memoryJob = viewModelScope.launch {
-            MihomoApiClient.observeMemory(info.port, info.secret).collect { mem ->
-                _state.update { it.copy(telemetry = it.telemetry.copy(memoryBytes = mem)) }
+            while (isActive) {
+                runCatching {
+                    MihomoApiClient.observeMemory(info.port, info.secret).collect { mem ->
+                        _state.update { it.copy(telemetry = it.telemetry.copy(memoryBytes = mem)) }
+                    }
+                }
+                delay(2000L)
             }
         }
     }
