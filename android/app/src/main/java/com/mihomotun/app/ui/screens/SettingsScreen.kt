@@ -235,7 +235,7 @@ private fun OverridesSection(
                         }
 
                         Text(
-                            text = "Meow-rs 为纯 Rust 实现的 mihomo 兼容内核（实验性质）：常驻内存更低（通常 15~30 MB），无 GC 抖动；部分边缘订阅语法仍在演进中，切换校验或启动失败会自动回退至 Mihomo。",
+                            text = "Meow-rs 为纯 Rust 实现的 mihomo 兼容内核（实验性质）：常驻内存更低（通常 15~30 MB），无 GC 抖动；切换时会自动过滤暂不支持的静态节点（mieru / tuic / ssr / ssh / hysteria v1，不改动原配置），校验或启动失败会自动回退至 Mihomo。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

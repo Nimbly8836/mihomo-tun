@@ -678,9 +678,22 @@ build_runtime_cfg() {
       if (ov_low_mem != "config") {
         print "geodata-loader: memconservative"
       }
-      in_tun = 0; in_dns = 0; in_ps_sec = 0; skip_uid = 0
+      in_tun = 0; in_dns = 0; in_ps_sec = 0; in_proxies = 0; skip_uid = 0
+      p_buf_n = 0; p_item_ind_len = -1; p_item_bad = 0
       t_en=0; t_ar=0; t_ad=0; t_dev=0; t_dns=0; t_stk=0; t_sr=0; t_mtu=0; t_obif=0; t_ind="  "; t_ind_set=0
       d_en=0; d_ns=0; d_mode=0; d_ind="  "; d_ind_set=0
+    }
+    function is_meow_unsupported_type(s,    ls) {
+      ls = tolower(s)
+      if (ls ~ /(^|[[:space:],{-])type:[[:space:]]*["'\'']?(mieru|tuic|hysteria|ssr|ssh|sudoku)["'\'']?([[:space:],}#]|$)/) return 1
+      return 0
+    }
+    function flush_proxy_item(    i) {
+      if (p_buf_n > 0 && p_item_bad == 0) {
+        for (i = 1; i <= p_buf_n; i++) print p_buf[i]
+      }
+      p_buf_n = 0
+      p_item_bad = 0
     }
     function apply_power_save_line(s,    pre, rest, num_s, num_v, out_s) {
       gsub(/lazy:[[:space:]]*false/, "lazy: true", s)
@@ -782,6 +795,30 @@ build_runtime_cfg() {
           flush_dns_tail()
           in_dns = 0
         }
+      } else if (in_proxies) {
+        if (line ~ /^[^[:space:]#]/) {
+          flush_proxy_item()
+          in_proxies = 0
+        } else {
+          if (line ~ /^[[:space:]]*-[[:space:]]/) {
+            match(line, /^[[:space:]]*/)
+            cur_ind_len = RLENGTH
+            if (p_item_ind_len < 0) p_item_ind_len = cur_ind_len
+            if (cur_ind_len == p_item_ind_len) {
+              flush_proxy_item()
+              p_buf[++p_buf_n] = line
+              if (is_meow_unsupported_type(line)) p_item_bad = 1
+              next
+            }
+          }
+          if (p_buf_n > 0) {
+            p_buf[++p_buf_n] = line
+            if (is_meow_unsupported_type(line)) p_item_bad = 1
+          } else {
+            print line
+          }
+          next
+        }
       }
 
       if (has_ctrl == 0 && line ~ /^external-controller:/) next
@@ -803,6 +840,10 @@ build_runtime_cfg() {
         print (line ~ /\{\}/ ? "dns:" : line)
         in_dns = 1; in_ps_sec = 0; next
       }
+      if (is_meow == 1 && line ~ /^proxies:[[:space:]]*(#.*)?$/) {
+        in_proxies = 1; in_ps_sec = 0; p_buf_n = 0; p_item_ind_len = -1; p_item_bad = 0
+        print line; next
+      }
       if (line ~ /^(proxy-groups|proxy-providers|rule-providers):[[:space:]]*(#.*)?$/) {
         in_ps_sec = 1
         print line; next
@@ -818,6 +859,7 @@ build_runtime_cfg() {
     END {
       if (in_tun) flush_tun_tail()
       if (in_dns) flush_dns_tail()
+      if (in_proxies) flush_proxy_item()
       if (has_tun == 0) {
         eff_stack = (ov_tun_stack != "config" ? ov_tun_stack : "mixed")
         eff_mtu = (ov_tun_mtu != "config" ? ov_tun_mtu : "9000")
@@ -1653,6 +1695,7 @@ start_netwatch() {
 }
 
 pin_uplink() {
+  [ "$(active_engine)" = "meow" ] && return 0
   _initial="${1:-0}"
   r4="$(ip rule show 2>/dev/null)"
   r6="$(ip -6 rule show 2>/dev/null)"
