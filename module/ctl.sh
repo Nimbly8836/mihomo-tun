@@ -695,6 +695,41 @@ build_runtime_cfg() {
       p_buf_n = 0
       p_item_bad = 0
     }
+    # Sanitize mihomo-specific DNS URL #fragment params (e.g. #ai&disable-ipv6=true&disable-qtype-65=true)
+    # for meow-rs, which rejects & inside #SNI fragments on encrypted DNS upstreams.
+    function sanitize_meow_dns_line(s,    out_s, pre, tok, rest, hash_pos, base, frag, tag, is_enc, is_quic, sep) {
+      if (index(s, "#") == 0) return s
+      out_s = ""
+      while (match(s, /(https?|tls|quic|h3|tcp|udp):\/\/[^[:space:]"'\'',\]]+#[^[:space:]"'\'',\]]+|[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(:[0-9]+)?#[^[:space:]"'\'',\]]+/)) {
+        pre = substr(s, 1, RSTART - 1)
+        tok = substr(s, RSTART, RLENGTH)
+        rest = substr(s, RSTART + RLENGTH)
+        hash_pos = index(tok, "#")
+        base = substr(tok, 1, hash_pos - 1)
+        frag = substr(tok, hash_pos + 1)
+        tag = frag
+        sub(/&.*$/, "", tag)
+        is_enc = (base ~ /^(https?|tls|quic|h3):\/\//)
+        is_quic = (base ~ /^(quic|h3):\/\// || base ~ /[?&]h3=/)
+        if (is_enc) {
+          # For https:// and tls://, convert clean ASCII proxy group tag (e.g. #ai&...) -> ?proxy=ai;
+          # drop &params and skip ?proxy= on quic/h3 or DIRECT or key=val fragments.
+          if (!is_quic && tag != "" && toupper(tag) != "DIRECT" && tag ~ /^[A-Za-z0-9._-]+$/ && index(tag, "=") == 0) {
+            sep = (index(base, "?") > 0 ? "&" : "?")
+            tok = base sep "proxy=" tag
+          } else {
+            tok = base
+          }
+        } else {
+          # Plain UDP/IP DNS: keep clean #tag, strip mihomo &params (e.g. #DIRECT&disable-ipv6=true -> #DIRECT)
+          if (tag != "" && index(tag, "=") == 0) tok = base "#" tag
+          else tok = base
+        }
+        out_s = out_s pre tok
+        s = rest
+      }
+      return out_s s
+    }
     function apply_power_save_line(s,    pre, rest, num_s, num_v, out_s) {
       gsub(/lazy:[[:space:]]*false/, "lazy: true", s)
       # Clamp short health-check / provider intervals (< 1800s) to 1800s without touching keep-alive-interval
@@ -789,6 +824,7 @@ build_runtime_cfg() {
             }
             if (index(line, d_ind "nameserver:") == 1) { d_ns=1; print line; next }
           }
+          if (is_meow == 1) line = sanitize_meow_dns_line(line)
           print line
           next
         } else {
@@ -854,6 +890,9 @@ build_runtime_cfg() {
       }
       if (ov_power_save == "true" && in_ps_sec == 1) {
         line = apply_power_save_line(line)
+      }
+      if (is_meow == 1 && in_ps_sec == 0 && index(line, "#") > 0 && line ~ /(dns-query|disable-ipv6=|disable-qtype-|ecs=|[[:space:]"'\''](tls|quic|h3):\/\/)/) {
+        line = sanitize_meow_dns_line(line)
       }
       print line
     }

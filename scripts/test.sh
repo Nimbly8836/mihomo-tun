@@ -438,6 +438,15 @@ proxies:
   port: 22
 proxy-groups:
   - { name: Proxy, type: select, proxies: [zero-ind-good-hy2, zero-ind-bad-mieru, block-good-vless, DIRECT] }
+  - { name: ai, type: select, proxies: [zero-ind-good-hy2, DIRECT] }
+dns:
+  enable: true
+  nameserver:
+    - 223.5.5.5#DIRECT&disable-ipv6=true
+  nameserver-policy:
+    "rule-set:ai_domain":
+      - "https://1.1.1.1/dns-query#ai&disable-ipv6=true&disable-qtype-65=true"
+      - "https://dns.google/dns-query#h3=true&disable-ipv6=true"
 rules:
   - MATCH,Proxy
 YAML
@@ -459,6 +468,10 @@ grep -q '^  outbound-interface: wlan0$' "$MEOW_OUT"
 grep -q 'zero-ind-good-hy2' "$MEOW_OUT"
 grep -q 'name: block-good-vless' "$MEOW_OUT"
 grep -q '    - http/1.1' "$MEOW_OUT"
+grep -q '223.5.5.5#DIRECT$' "$MEOW_OUT"
+grep -q '"https://1.1.1.1/dns-query?proxy=ai"' "$MEOW_OUT"
+grep -q '"https://dns.google/dns-query"' "$MEOW_OUT"
+! grep -q 'disable-qtype-65' "$MEOW_OUT"
 ! grep -q 'zero-ind-bad-mieru' "$MEOW_OUT"
 ! grep -q 'zero-ind-bad-tuic' "$MEOW_OUT"
 ! grep -q 'zero-ind-bad-hy1' "$MEOW_OUT"
