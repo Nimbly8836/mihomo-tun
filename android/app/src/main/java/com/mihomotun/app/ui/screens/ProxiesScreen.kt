@@ -1,6 +1,8 @@
 package com.mihomotun.app.ui.screens
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -631,24 +633,36 @@ private fun GroupAccordionHeader(
     onTestGroup: () -> Unit,
     onUnfix: () -> Unit
 ) {
-    val arrowRot by animateFloatAsState(if (isExpanded) 180f else 0f, label = "groupChevron")
+    val arrowRot by animateFloatAsState(
+        targetValue = if (isExpanded) 180f else 0f,
+        animationSpec = tween(220),
+        label = "groupChevron"
+    )
+    val cardBg by animateColorAsState(
+        targetValue = if (isExpanded) {
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+        } else {
+            MaterialTheme.colorScheme.surface
+        },
+        animationSpec = tween(200),
+        label = "groupCardBg"
+    )
+    val cardBorder by animateColorAsState(
+        targetValue = if (isExpanded) {
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+        } else {
+            MaterialTheme.colorScheme.outlineVariant
+        },
+        animationSpec = tween(200),
+        label = "groupCardBorder"
+    )
 
     Card(
         shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = if (isExpanded) {
-                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-            } else {
-                MaterialTheme.colorScheme.surface
-            }
-        ),
+        colors = CardDefaults.cardColors(containerColor = cardBg),
         border = BorderStroke(
             width = if (isExpanded) 1.25.dp else 1.dp,
-            color = if (isExpanded) {
-                MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-            } else {
-                MaterialTheme.colorScheme.outlineVariant
-            }
+            color = cardBorder
         ),
         modifier = Modifier
             .fillMaxWidth()
@@ -925,18 +939,26 @@ private fun WebStyleNodeCard(
     onSelect: () -> Unit,
     onTest: () -> Unit
 ) {
+    val cardBg by animateColorAsState(
+        targetValue = if (isSelected) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
+        } else {
+            MaterialTheme.colorScheme.surface
+        },
+        animationSpec = tween(180),
+        label = "nodeCardBg"
+    )
+    val cardBorder by animateColorAsState(
+        targetValue = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+        animationSpec = tween(180),
+        label = "nodeCardBorder"
+    )
     Card(
         shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = if (isSelected) {
-                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
-            } else {
-                MaterialTheme.colorScheme.surface
-            }
-        ),
+        colors = CardDefaults.cardColors(containerColor = cardBg),
         border = BorderStroke(
             width = if (isSelected) 1.5.dp else 1.dp,
-            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+            color = cardBorder
         ),
         modifier = Modifier
             .fillMaxWidth()

@@ -4,6 +4,21 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
@@ -23,15 +38,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.RotateLeft
 import androidx.compose.material.icons.outlined.BatterySaver
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Download
-import androidx.compose.material.icons.outlined.Memory
-import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.automirrored.outlined.RotateLeft
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -39,7 +53,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -56,11 +70,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
@@ -76,8 +93,6 @@ import com.mihomotun.app.ui.MainUiState
 fun SettingsScreen(
     state: MainUiState,
     onLoadOverrides: () -> Unit,
-    onSwitchEngine: (String) -> Unit,
-    onInstallMeow: () -> Unit,
     onUpdateDraft: ((RuntimeOverrides) -> RuntimeOverrides) -> Unit,
     onApplyBankingPreset: () -> Unit,
     onApplyPowerSavePreset: () -> Unit,
@@ -89,7 +104,7 @@ fun SettingsScreen(
     onSnapshotPinnedOrder: () -> Unit,
     onSavePerApp: () -> Unit
 ) {
-    var section by remember { mutableIntStateOf(0) } // 0 = 行为覆盖, 1 = 分应用代理
+    var section by rememberSaveable { mutableIntStateOf(0) } // 0 = 行为覆盖, 1 = 分应用代理
 
     LaunchedEffect(section) {
         if (section == 0) onLoadOverrides()
@@ -121,27 +136,34 @@ fun SettingsScreen(
             }
         }
 
-        if (section == 0) {
-            OverridesSection(
-                state = state,
-                onSwitchEngine = onSwitchEngine,
-                onInstallMeow = onInstallMeow,
-                onUpdateDraft = onUpdateDraft,
-                onApplyBankingPreset = onApplyBankingPreset,
-                onApplyPowerSavePreset = onApplyPowerSavePreset,
-                onSaveOverrides = onSaveOverrides
-            )
-        } else {
-            PerAppSection(
-                state = state,
-                onLoadApps = onLoadApps,
-                onSetMode = onSetPerAppMode,
-                onTogglePkg = onTogglePackage,
-                onClear = onClearPackages,
-                onSnapshotOrder = onSnapshotPinnedOrder,
-                onSave = onSavePerApp,
-                onJumpStealth = { section = 0 }
-            )
+        AnimatedContent(
+            targetState = section,
+            transitionSpec = {
+                (fadeIn(tween(180)) + scaleIn(animationSpec = tween(180), initialScale = 0.985f)) togetherWith
+                    fadeOut(tween(120))
+            },
+            label = "settingsSection"
+        ) { sec ->
+            if (sec == 0) {
+                OverridesSection(
+                    state = state,
+                    onUpdateDraft = onUpdateDraft,
+                    onApplyBankingPreset = onApplyBankingPreset,
+                    onApplyPowerSavePreset = onApplyPowerSavePreset,
+                    onSaveOverrides = onSaveOverrides
+                )
+            } else {
+                PerAppSection(
+                    state = state,
+                    onLoadApps = onLoadApps,
+                    onSetMode = onSetPerAppMode,
+                    onTogglePkg = onTogglePackage,
+                    onClear = onClearPackages,
+                    onSnapshotOrder = onSnapshotPinnedOrder,
+                    onSave = onSavePerApp,
+                    onJumpStealth = { section = 0 }
+                )
+            }
         }
     }
 }
@@ -149,8 +171,6 @@ fun SettingsScreen(
 @Composable
 private fun OverridesSection(
     state: MainUiState,
-    onSwitchEngine: (String) -> Unit,
-    onInstallMeow: () -> Unit,
     onUpdateDraft: ((RuntimeOverrides) -> RuntimeOverrides) -> Unit,
     onApplyBankingPreset: () -> Unit,
     onApplyPowerSavePreset: () -> Unit,
@@ -160,412 +180,408 @@ private fun OverridesSection(
     val isDirty = ov != state.savedOverrides
     val activeCount = ov.activeCount()
 
+    // All three groups start collapsed by default so the screen stays calm and uncluttered
+    var stealthExpanded by rememberSaveable { mutableStateOf(false) }
+    var powerExpanded by rememberSaveable { mutableStateOf(false) }
+    var networkExpanded by rememberSaveable { mutableStateOf(false) }
+
+    val stealthCount = listOf(ov.tunDevice, ov.dnsMode, ov.disableMixedPort).count { it != "config" }
+    val stealthSummary = if (stealthCount == 0) {
+        "未启用 · 点击右侧一键填入或展开微调"
+    } else {
+        buildList {
+            if (ov.tunDevice != "config") add(ov.tunDevice)
+            if (ov.dnsMode != "config") add(ov.dnsMode)
+            if (ov.disableMixedPort != "config") add("闭端口")
+        }.joinToString(" · ")
+    }
+
+    val powerCount = listOf(ov.powerSave, ov.lowMemory, ov.findProcessMode, ov.logLevel).count { it != "config" }
+    val powerSummary = if (powerCount == 0) {
+        "默认策略 · 点击右侧一键省电或展开微调"
+    } else {
+        buildList {
+            if (ov.powerSave != "config") add("防唤醒")
+            if (ov.lowMemory == "balanced") add("48MB")
+            else if (ov.lowMemory == "strict") add("32MB")
+            if (ov.findProcessMode != "config") add("进程:${ov.findProcessMode}")
+            if (ov.logLevel != "config") add("日志:${ov.logLevel}")
+        }.joinToString(" · ")
+    }
+
+    val networkCount = listOf(
+        ov.ipv6, ov.tunStack, ov.strictRoute, ov.tunMtu,
+        ov.allowLan, ov.tcpConcurrent, ov.unifiedDelay
+    ).count { it != "config" }
+    val networkSummary = if (networkCount == 0) {
+        "全部跟随原配置 · 点击展开高级项"
+    } else {
+        "已自定义 $networkCount 项 · 点击展开查看"
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 92.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Card 0: Core Engine Switcher (Mihomo Go vs Experimental Meow-rs Rust)
-            item {
-                val info = state.info
-                val isMeow = info.engine == "meow"
-                val engineBusy = state.engineSwitching || state.meowInstalling
-                Card(
-                    shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(
-                        width = if (isMeow) 1.5.dp else 1.dp,
-                        color = if (isMeow) MaterialTheme.colorScheme.tertiary.copy(alpha = 0.65f) else MaterialTheme.colorScheme.outlineVariant
+            // Card 1: Banking Anti-Detection Stealth (Default Collapsed)
+            item(key = "ov_stealth") {
+                CollapsibleOverrideCard(
+                    icon = Icons.Outlined.Shield,
+                    title = "银行 App 防检测",
+                    summary = stealthSummary,
+                    activeCount = stealthCount,
+                    expanded = stealthExpanded,
+                    onToggle = { stealthExpanded = !stealthExpanded },
+                    presetLabel = "一键预设",
+                    onPresetClick = onApplyBankingPreset
+                ) {
+                    OverrideRow(
+                        title = "隐匿 TUN 网卡名",
+                        desc = "避开含 utun/mihomo 字样（银行 App 重点扫描项）",
+                        value = ov.tunDevice,
+                        options = listOf("config" to "跟随", "eth9" to "eth9", "ccmni9" to "ccmni9"),
+                        onChange = { v -> onUpdateDraft { it.copy(tunDevice = v) } }
                     )
-                ) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(Icons.Outlined.Memory, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                                Text("代理内核引擎", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                                Surface(
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = MaterialTheme.colorScheme.tertiaryContainer
-                                ) {
-                                    Text(
-                                        text = "实验性 Rust",
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onTertiaryContainer,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
-                            }
-                            if (state.engineSwitching) {
-                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                            }
-                        }
 
-                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                            SegmentedButton(
-                                selected = !isMeow,
-                                enabled = !engineBusy,
-                                onClick = { if (isMeow) onSwitchEngine("mihomo") },
-                                shape = SegmentedButtonDefaults.itemShape(0, 2),
-                                icon = {}
-                            ) {
-                                Text("Mihomo (Go · 稳定)", style = MaterialTheme.typography.labelMedium, maxLines = 1)
-                            }
-                            SegmentedButton(
-                                selected = isMeow,
-                                enabled = !engineBusy && info.meowInstalled,
-                                onClick = { if (!isMeow) onSwitchEngine("meow") },
-                                shape = SegmentedButtonDefaults.itemShape(1, 2),
-                                icon = {}
-                            ) {
-                                Text("Meow-rs (Rust · 实验)", style = MaterialTheme.typography.labelMedium, maxLines = 1)
-                            }
-                        }
+                    OverrideRow(
+                        title = "DNS 增强模式",
+                        desc = "黑名单模式下改为 redir-host，杜绝 198.18 假 IP 泄漏",
+                        value = ov.dnsMode,
+                        options = listOf("config" to "跟随", "redir-host" to "redir-host", "fake-ip" to "fake-ip"),
+                        onChange = { v -> onUpdateDraft { it.copy(dnsMode = v) } }
+                    )
 
-                        Text(
-                            text = "Meow-rs 为纯 Rust 实现的 mihomo 兼容内核（实验性质）：常驻内存更低（通常 15~30 MB），无 GC 抖动；切换时会自动过滤暂不支持的静态节点（mieru / tuic / ssr / ssh / hysteria v1，不改动原配置），校验或启动失败会自动回退至 Mihomo。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = if (info.meowInstalled) {
-                                    "Meow-rs 已安装 (${info.meowVersion.ifBlank { "arm64" }})"
-                                } else {
-                                    "尚未下载 Meow-rs 二进制（约 9.4 MB，不占用模块安装包体积）"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            FilledTonalButton(
-                                onClick = onInstallMeow,
-                                enabled = !engineBusy,
-                                shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                            ) {
-                                if (state.meowInstalling) {
-                                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                                } else {
-                                    Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(15.dp))
-                                }
-                                Spacer(Modifier.width(4.dp))
-                                Text(
-                                    when {
-                                        state.meowInstalling -> "下载中…"
-                                        info.meowInstalled -> "更新 Meow"
-                                        else -> "下载 Meow-rs"
-                                    },
-                                    style = MaterialTheme.typography.labelMedium
-                                )
-                            }
-                        }
-
-                        if (state.meowInstallMsg.isNotBlank()) {
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    text = state.meowInstallMsg,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
+                    OverrideRow(
+                        title = "本地代理端口",
+                        desc = "纯 TUN 模式下关闭 7890/7897 端口防扫描",
+                        value = ov.disableMixedPort,
+                        options = listOf("config" to "跟随配置", "true" to "强制关闭 (0)"),
+                        onChange = { v -> onUpdateDraft { it.copy(disableMixedPort = v) } }
+                    )
                 }
             }
 
-            // Card 1: Banking Anti-Detection Stealth
-            item {
-                Card(
-                    shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            // Card 2: Deep-Sleep Power Save & Low Memory (Default Collapsed)
+            item(key = "ov_power") {
+                CollapsibleOverrideCard(
+                    icon = Icons.Outlined.BatterySaver,
+                    title = "息屏省电与低内存",
+                    summary = powerSummary,
+                    activeCount = powerCount,
+                    expanded = powerExpanded,
+                    onToggle = { powerExpanded = !powerExpanded },
+                    presetLabel = "一键省电",
+                    onPresetClick = onApplyPowerSavePreset
                 ) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(Icons.Outlined.Shield, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                                Text("银行 App / 防代理检测", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                            }
-                            FilledTonalButton(
-                                onClick = onApplyBankingPreset,
-                                shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                            ) {
-                                Text("一键填入推荐", style = MaterialTheme.typography.labelMedium)
-                            }
-                        }
+                    OverrideRow(
+                        title = "防基带唤醒 (KeepAlive + 测速)",
+                        desc = "关闭空闲 TCP 心跳，强制 lazy: true 且健康检查间隔 ≥ 1800s",
+                        value = ov.powerSave,
+                        options = listOf("config" to "跟随配置", "true" to "开启防唤醒"),
+                        onChange = { v -> onUpdateDraft { it.copy(powerSave = v) } }
+                    )
 
-                        OverrideRow(
-                            title = "隐匿 TUN 网卡名",
-                            desc = "避开含 utun/mihomo 字样（银行 App 重点扫描项）",
-                            value = ov.tunDevice,
-                            options = listOf("config" to "跟随", "eth9" to "eth9", "ccmni9" to "ccmni9"),
-                            onChange = { v -> onUpdateDraft { it.copy(tunDevice = v) } }
-                        )
+                    OverrideRow(
+                        title = "低内存限制 (Go GC + 2 核)",
+                        desc = "通过 GOMEMLIMIT + memconservative 压低内存，限 2 核减少唤醒",
+                        value = ov.lowMemory,
+                        options = listOf("config" to "跟随", "balanced" to "均衡 48MB", "strict" to "极限 32MB"),
+                        onChange = { v -> onUpdateDraft { it.copy(lowMemory = v) } }
+                    )
 
-                        OverrideRow(
-                            title = "DNS 增强模式",
-                            desc = "黑名单模式下改为 redir-host，杜绝 198.18 假 IP 泄漏给银行 App",
-                            value = ov.dnsMode,
-                            options = listOf("config" to "跟随", "redir-host" to "redir-host", "fake-ip" to "fake-ip"),
-                            onChange = { v -> onUpdateDraft { it.copy(dnsMode = v) } }
-                        )
+                    OverrideRow(
+                        title = "进程匹配 (find-process-mode)",
+                        desc = "无进程规则时设为 off 更省电",
+                        value = ov.findProcessMode,
+                        options = listOf("config" to "跟随", "strict" to "strict", "always" to "always", "off" to "off"),
+                        onChange = { v -> onUpdateDraft { it.copy(findProcessMode = v) } }
+                    )
 
-                        OverrideRow(
-                            title = "本地代理端口",
-                            desc = "纯 TUN 模式下关闭 7890/7897 端口防扫描",
-                            value = ov.disableMixedPort,
-                            options = listOf("config" to "跟随配置", "true" to "强制关闭 (0)"),
-                            onChange = { v -> onUpdateDraft { it.copy(disableMixedPort = v) } }
-                        )
-                    }
+                    OverrideRow(
+                        title = "日志级别 (log-level)",
+                        desc = "降低日志等级减少磁盘唤醒，排障时可临时改 debug",
+                        value = ov.logLevel,
+                        options = listOf("config" to "跟随", "error" to "err", "warning" to "warn", "info" to "info", "debug" to "debug"),
+                        onChange = { v -> onUpdateDraft { it.copy(logLevel = v) } }
+                    )
                 }
             }
 
-            // Card 1.5: Standby Deep-Sleep Power Save
-            item {
-                Card(
-                    shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            // Card 3: Advanced Network Parameters (Default Collapsed)
+            item(key = "ov_network") {
+                CollapsibleOverrideCard(
+                    icon = Icons.Outlined.Tune,
+                    title = "高级网络参数",
+                    summary = networkSummary,
+                    activeCount = networkCount,
+                    expanded = networkExpanded,
+                    onToggle = { networkExpanded = !networkExpanded }
                 ) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(Icons.Outlined.BatterySaver, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                                Text("息屏省电 / 低内存优化", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                            }
-                            FilledTonalButton(
-                                onClick = onApplyPowerSavePreset,
-                                shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                            ) {
-                                Text("一键填入省电", style = MaterialTheme.typography.labelMedium)
-                            }
-                        }
+                    OverrideRow(
+                        title = "IPv6 策略",
+                        desc = "强制关闭将同步拦截 TUN IPv6 防泄漏",
+                        value = ov.ipv6,
+                        options = listOf("config" to "跟随", "true" to "开启", "false" to "关闭"),
+                        onChange = { v -> onUpdateDraft { it.copy(ipv6 = v) } }
+                    )
 
-                        OverrideRow(
-                            title = "防基带唤醒 (KeepAlive + 测速)",
-                            desc = "关闭空闲 TCP 心跳（disable-keep-alive），强制 lazy: true 且健康检查间隔 ≥ 1800s",
-                            value = ov.powerSave,
-                            options = listOf("config" to "跟随配置", "true" to "开启防唤醒"),
-                            onChange = { v -> onUpdateDraft { it.copy(powerSave = v) } }
-                        )
+                    OverrideRow(
+                        title = "TUN 协议栈",
+                        desc = "mixed 均衡，system 省电，gvisor 兼容强",
+                        value = ov.tunStack,
+                        options = listOf("config" to "跟随", "mixed" to "mixed", "system" to "sys", "gvisor" to "gvisor", "mips" to "mips"),
+                        onChange = { v -> onUpdateDraft { it.copy(tunStack = v) } }
+                    )
 
-                        OverrideRow(
-                            title = "低内存限制 (Go GC + 2 核)",
-                            desc = "通过 GOMEMLIMIT + memconservative 压低常驻内存，限 2 核减少超大核唤醒（切换会自动重启内核）",
-                            value = ov.lowMemory,
-                            options = listOf("config" to "跟随", "balanced" to "均衡 48MB", "strict" to "极限 32MB"),
-                            onChange = { v -> onUpdateDraft { it.copy(lowMemory = v) } }
-                        )
-                    }
-                }
-            }
+                    OverrideRow(
+                        title = "严格路由 (strict-route)",
+                        desc = "局域网互访或热点异常时可关闭",
+                        value = ov.strictRoute,
+                        options = listOf("config" to "跟随", "true" to "开启", "false" to "关闭"),
+                        onChange = { v -> onUpdateDraft { it.copy(strictRoute = v) } }
+                    )
 
-            // Card 2: TUN & Network
-            item {
-                Card(
-                    shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                ) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Text("TUN 与网络覆盖", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    OverrideRow(
+                        title = "TUN MTU",
+                        desc = "部分运营商大 MTU 断流可改为 1500/1400",
+                        value = ov.tunMtu,
+                        options = listOf("config" to "跟随", "9000" to "9000", "1500" to "1500", "1400" to "1400", "1280" to "1280"),
+                        onChange = { v -> onUpdateDraft { it.copy(tunMtu = v) } }
+                    )
 
-                        OverrideRow(
-                            title = "IPv6 策略",
-                            desc = "强制关闭将同步拦截 TUN IPv6 防泄漏",
-                            value = ov.ipv6,
-                            options = listOf("config" to "跟随", "true" to "开启", "false" to "关闭"),
-                            onChange = { v -> onUpdateDraft { it.copy(ipv6 = v) } }
-                        )
+                    OverrideRow(
+                        title = "允许局域网 (allow-lan)",
+                        desc = "防银行 App 检测时建议关闭",
+                        value = ov.allowLan,
+                        options = listOf("config" to "跟随", "true" to "开启", "false" to "关闭"),
+                        onChange = { v -> onUpdateDraft { it.copy(allowLan = v) } }
+                    )
 
-                        OverrideRow(
-                            title = "TUN 协议栈",
-                            desc = "mixed 均衡，system 省电，gvisor 兼容强，mips 为新版协议栈",
-                            value = ov.tunStack,
-                            options = listOf("config" to "跟随", "mixed" to "mixed", "system" to "sys", "gvisor" to "gvisor", "mips" to "mips"),
-                            onChange = { v -> onUpdateDraft { it.copy(tunStack = v) } }
-                        )
+                    OverrideRow(
+                        title = "TCP 并发 (tcp-concurrent)",
+                        desc = "并行尝试多 IP 加快首包响应",
+                        value = ov.tcpConcurrent,
+                        options = listOf("config" to "跟随", "true" to "开启", "false" to "关闭"),
+                        onChange = { v -> onUpdateDraft { it.copy(tcpConcurrent = v) } }
+                    )
 
-                        OverrideRow(
-                            title = "严格路由 (strict-route)",
-                            desc = "局域网互访或热点异常时可关闭",
-                            value = ov.strictRoute,
-                            options = listOf("config" to "跟随", "true" to "开启", "false" to "关闭"),
-                            onChange = { v -> onUpdateDraft { it.copy(strictRoute = v) } }
-                        )
-
-                        OverrideRow(
-                            title = "TUN MTU",
-                            desc = "部分运营商大 MTU 断流可改为 1500/1400",
-                            value = ov.tunMtu,
-                            options = listOf("config" to "跟随", "9000" to "9000", "1500" to "1500", "1400" to "1400", "1280" to "1280"),
-                            onChange = { v -> onUpdateDraft { it.copy(tunMtu = v) } }
-                        )
-                    }
-                }
-            }
-
-            // Card 3: Core Performance
-            item {
-                Card(
-                    shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                ) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Text("内核性能与调试", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-
-                        OverrideRow(
-                            title = "允许局域网 (allow-lan)",
-                            desc = "防银行 App 检测时建议关闭",
-                            value = ov.allowLan,
-                            options = listOf("config" to "跟随", "true" to "开启", "false" to "关闭"),
-                            onChange = { v -> onUpdateDraft { it.copy(allowLan = v) } }
-                        )
-
-                        OverrideRow(
-                            title = "TCP 并发 (tcp-concurrent)",
-                            desc = "并行尝试多 IP 加快首包响应",
-                            value = ov.tcpConcurrent,
-                            options = listOf("config" to "跟随", "true" to "开启", "false" to "关闭"),
-                            onChange = { v -> onUpdateDraft { it.copy(tcpConcurrent = v) } }
-                        )
-
-                        OverrideRow(
-                            title = "统一延迟 (unified-delay)",
-                            desc = "二次握手测速更贴近真实延迟",
-                            value = ov.unifiedDelay,
-                            options = listOf("config" to "跟随", "true" to "开启", "false" to "关闭"),
-                            onChange = { v -> onUpdateDraft { it.copy(unifiedDelay = v) } }
-                        )
-
-                        OverrideRow(
-                            title = "进程匹配 (find-process-mode)",
-                            desc = "无进程规则时设为 off 更省电",
-                            value = ov.findProcessMode,
-                            options = listOf("config" to "跟随", "strict" to "strict", "always" to "always", "off" to "off"),
-                            onChange = { v -> onUpdateDraft { it.copy(findProcessMode = v) } }
-                        )
-
-                        OverrideRow(
-                            title = "日志级别 (log-level)",
-                            desc = "排障可临时改 debug",
-                            value = ov.logLevel,
-                            options = listOf("config" to "跟随", "error" to "err", "warning" to "warn", "info" to "info", "debug" to "debug"),
-                            onChange = { v -> onUpdateDraft { it.copy(logLevel = v) } }
-                        )
-                    }
+                    OverrideRow(
+                        title = "统一延迟 (unified-delay)",
+                        desc = "二次握手测速更贴近真实延迟",
+                        value = ov.unifiedDelay,
+                        options = listOf("config" to "跟随", "true" to "开启", "false" to "关闭"),
+                        onChange = { v -> onUpdateDraft { it.copy(unifiedDelay = v) } }
+                    )
                 }
             }
         }
 
-        // Floating Sticky Save Bar
-        Surface(
+        // Floating Sticky Save Bar (Slides in smoothly only when active or dirty)
+        AnimatedVisibility(
+            visible = isDirty || activeCount > 0,
+            enter = slideInVertically(
+                initialOffsetY = { it },
+                animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
+            ) + fadeIn(tween(180)),
+            exit = slideOutVertically(targetOffsetY = { it }, animationSpec = tween(160)) + fadeOut(tween(140)),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            shape = RoundedCornerShape(18.dp),
-            tonalElevation = 6.dp,
-            shadowElevation = 6.dp,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                .padding(horizontal = 16.dp, vertical = 10.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                tonalElevation = 6.dp,
+                shadowElevation = 6.dp,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("已覆盖 $activeCount 项", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("已覆盖 $activeCount 项", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            if (isDirty) "有未保存更改" else "原始配置文件保持不变",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (activeCount > 0) {
+                            OutlinedButton(
+                                onClick = { onUpdateDraft { RuntimeOverrides() } },
+                                enabled = !state.overridesSaving,
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Icon(Icons.AutoMirrored.Outlined.RotateLeft, contentDescription = null, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                        Button(
+                            onClick = onSaveOverrides,
+                            enabled = !state.overridesSaving && isDirty,
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            if (state.overridesSaving) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                            } else {
+                                Icon(Icons.Outlined.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                            }
+                            Spacer(Modifier.width(4.dp))
+                            Text("保存并应用")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CollapsibleOverrideCard(
+    icon: ImageVector,
+    title: String,
+    summary: String,
+    activeCount: Int,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    presetLabel: String? = null,
+    onPresetClick: (() -> Unit)? = null,
+    content: @Composable () -> Unit
+) {
+    val haptic = LocalHapticFeedback.current
+    val arrowRot by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = tween(220),
+        label = "overrideChevron"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (expanded || activeCount > 0) {
+            MaterialTheme.colorScheme.primary.copy(alpha = if (expanded) 0.48f else 0.28f)
+        } else {
+            MaterialTheme.colorScheme.outlineVariant
+        },
+        animationSpec = tween(220),
+        label = "overrideBorder"
+    )
+
+    Card(
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, borderColor)
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onToggle()
+                    }
+                    .padding(horizontal = 14.dp, vertical = 13.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (activeCount > 0) {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant
+                    },
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = if (activeCount > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                }
+
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (activeCount > 0) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer
+                            ) {
+                                Text(
+                                    text = "$activeCount",
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
                     Text(
-                        if (isDirty) "有未保存更改" else "原始配置文件保持不变",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        text = summary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (activeCount > 0) {
-                        OutlinedButton(
-                            onClick = { onUpdateDraft { RuntimeOverrides() } },
-                            enabled = !state.overridesSaving,
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                        ) {
-                            Icon(Icons.AutoMirrored.Outlined.RotateLeft, contentDescription = null, modifier = Modifier.size(16.dp))
-                        }
-                    }
-                    Button(
-                        onClick = onSaveOverrides,
-                        enabled = !state.overridesSaving && isDirty,
-                        shape = RoundedCornerShape(10.dp)
+
+                if (presetLabel != null && onPresetClick != null) {
+                    FilledTonalButton(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onPresetClick()
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.height(32.dp)
                     ) {
-                        if (state.overridesSaving) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(14.dp),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.onPrimary
-                            )
-                        } else {
-                            Icon(Icons.Outlined.Check, contentDescription = null, modifier = Modifier.size(16.dp))
-                        }
-                        Spacer(Modifier.width(4.dp))
-                        Text("保存并应用")
+                        Text(presetLabel, style = MaterialTheme.typography.labelSmall)
                     }
+                }
+
+                Icon(
+                    imageVector = Icons.Outlined.ExpandMore,
+                    contentDescription = if (expanded) "收起" else "展开",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .size(22.dp)
+                        .rotate(arrowRot)
+                )
+            }
+
+            AnimatedVisibility(
+                visible = expanded,
+                enter = expandVertically(spring(stiffness = Spring.StiffnessMediumLow)) + fadeIn(tween(180)),
+                exit = shrinkVertically(tween(180)) + fadeOut(tween(140))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
+                    content()
                 }
             }
         }
@@ -675,7 +691,11 @@ private fun PerAppSection(
                             }
                         }
 
-                        if (state.perAppMode == PerAppMode.BLACKLIST) {
+                        AnimatedVisibility(
+                            visible = state.perAppMode == PerAppMode.BLACKLIST,
+                            enter = expandVertically() + fadeIn(),
+                            exit = shrinkVertically() + fadeOut()
+                        ) {
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f)
@@ -736,9 +756,14 @@ private fun PerAppSection(
                         )
                         chips.forEach { (k, label) ->
                             val selected = filter == k
+                            val chipBg by animateColorAsState(
+                                targetValue = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface,
+                                animationSpec = tween(160),
+                                label = "chipBg"
+                            )
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
-                                color = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface,
+                                color = chipBg,
                                 border = BorderStroke(
                                     width = 1.dp,
                                     color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant
@@ -857,19 +882,28 @@ private fun AppPickerRow(
     val iconBitmap = remember(app.pkg, app.icon) {
         app.icon?.let { drawableToBitmap(it, 84) }?.asImageBitmap()
     }
+    val containerColor by animateColorAsState(
+        targetValue = if (isSelected) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+        } else {
+            MaterialTheme.colorScheme.surface
+        },
+        animationSpec = tween(160),
+        label = "appRowBg"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (isSelected) {
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+        } else {
+            MaterialTheme.colorScheme.outlineVariant
+        },
+        animationSpec = tween(160),
+        label = "appRowBorder"
+    )
     Card(
         shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = if (isSelected) {
-                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-            } else {
-                MaterialTheme.colorScheme.surface
-            }
-        ),
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.6f) else MaterialTheme.colorScheme.outlineVariant
-        ),
+        colors = CardDefaults.cardColors(containerColor = containerColor),
+        border = BorderStroke(1.dp, borderColor),
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))

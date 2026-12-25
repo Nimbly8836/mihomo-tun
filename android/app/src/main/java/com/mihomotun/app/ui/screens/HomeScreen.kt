@@ -1,14 +1,38 @@
 package com.mihomotun.app.ui.screens
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -22,6 +46,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.OpenInBrowser
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
@@ -29,6 +54,7 @@ import androidx.compose.material.icons.outlined.PowerSettingsNew
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.RestartAlt
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -36,7 +62,6 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -49,9 +74,24 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
@@ -81,7 +121,6 @@ fun HomeScreen(
     onToggleAutoStart: (Boolean) -> Unit,
     onClearValErr: () -> Unit,
     onJumpProfiles: () -> Unit,
-    onJumpProxies: () -> Unit,
     onOpenFlDash: () -> Unit
 ) {
     val haptic = LocalHapticFeedback.current
@@ -90,6 +129,8 @@ fun HomeScreen(
     val busy = state.busyAction != null
     val okColor = if (isDark) StatusOkDark else StatusOkLight
     val warnColor = if (isDark) StatusWarnDark else StatusWarnLight
+
+    var moreNetworkExpanded by rememberSaveable { mutableStateOf(false) }
 
     val perAppSummary = when (info.perappMode) {
         PerAppMode.OFF -> "已关闭"
@@ -102,8 +143,9 @@ fun HomeScreen(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        // Validation Error Alert (when present)
         if (info.valErr.isNotBlank()) {
-            item {
+            item(key = "val_err") {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
                     shape = RoundedCornerShape(18.dp)
@@ -143,334 +185,396 @@ fun HomeScreen(
             }
         }
 
-        // Hero Power & Live Speed Card
-        item {
-            Card(
-                shape = RoundedCornerShape(18.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(
-                    width = 1.dp,
-                    color = if (connected) okColor.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant
-                )
+        // 1. Hero Power Control Card (Primary Visual Focus)
+        item(key = "hero_power") {
+            HeroPowerCard(
+                running = info.running,
+                paused = info.paused,
+                connected = connected,
+                modeLabel = info.mode.label,
+                subtitle = if (info.running) {
+                    "${info.routing} · ${info.tunDev} (${info.tunStack})"
+                } else {
+                    "点击按钮启动 Root 级透明代理"
+                },
+                busy = busy,
+                powerBusy = state.busyAction == "power",
+                okColor = okColor,
+                warnColor = warnColor,
+                onTogglePower = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onTogglePower()
+                },
+                onTogglePause = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onTogglePause()
+                },
+                onReload = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onReload()
+                },
+                onRestart = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onRestart()
+                }
+            )
+        }
+
+        // 2. 2-Column Bento Preview Grid (Traffic Sparkline + Core Telemetry)
+        item(key = "bento_preview") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Min),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                // Left Bento: Live Traffic + Sparkline
+                Card(
+                    modifier = Modifier
+                        .weight(1.15f)
+                        .fillMaxHeight(),
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(12.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        when {
-                                            connected -> okColor
-                                            info.paused -> warnColor
-                                            else -> MaterialTheme.colorScheme.outline
-                                        }
-                                    )
-                            )
-                            Column {
-                                Text(
-                                    text = when {
-                                        !info.running -> "内核已停止"
-                                        info.paused -> "代理已暂停 · 直连"
-                                        else -> "${info.mode.label}分流 · 运行中"
-                                    },
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = if (info.running) {
-                                        "${info.routing} · ${info.tunDev} (${info.tunStack})"
-                                    } else {
-                                        "点击右侧按钮拉起 Root 级透明代理"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-
-                        Button(
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                onTogglePower()
-                            },
-                            enabled = !busy,
-                            shape = RoundedCornerShape(999.dp),
-                            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
-                            colors = if (info.running) {
-                                ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.primary,
-                                    contentColor = MaterialTheme.colorScheme.onPrimary
-                                )
-                            } else {
-                                ButtonDefaults.buttonColors()
-                            }
-                        ) {
-                            if (state.busyAction == "power") {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp,
-                                    color = MaterialTheme.colorScheme.onPrimary
-                                )
-                            } else {
-                                Icon(Icons.Outlined.PowerSettingsNew, contentDescription = null, modifier = Modifier.size(18.dp))
-                            }
-                            Spacer(Modifier.width(6.dp))
-                            Text(if (info.running) "停止" else "启动", fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-
-                    // Real-time Speed + Memory Strip (from Mihomo WebSocket)
-                    if (info.running) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            TelemetryTile(
-                                label = "实时下载",
-                                value = Formatters.formatSpeed(state.telemetry.downBytesPerSec),
-                                modifier = Modifier.weight(1f)
-                            )
-                            TelemetryTile(
-                                label = "实时上传",
-                                value = Formatters.formatSpeed(state.telemetry.upBytesPerSec),
-                                modifier = Modifier.weight(1f)
-                            )
-                            TelemetryTile(
-                                label = "内核内存",
-                                value = Formatters.formatBytes(state.telemetry.memoryBytes),
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                    }
-
-                    // Core Metadata Strip
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        TelemetryTile(label = "TUN 网卡", value = info.tunDev, modifier = Modifier.weight(1f))
-                        TelemetryTile(label = "控制端口", value = ":${info.port}", modifier = Modifier.weight(1f))
-                        TelemetryTile(label = "分应用", value = perAppSummary, modifier = Modifier.weight(1f))
-                    }
-
-                    // Active Profile Quick Entry
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                    Column(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable(onClick = onJumpProfiles)
+                            .fillMaxSize()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (info.activeProfileType == "remote") Icons.Outlined.Public else Icons.Outlined.Description,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "实时流量",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    info.activeProfileName,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    "共 ${info.profileCount} 个配置 · 点击切换或更新订阅",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Icon(
-                                Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            Text(
+                                text = "↓ ${if (info.running) Formatters.formatSpeed(state.telemetry.downBytesPerSec) else "--"}",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "↑ ${if (info.running) Formatters.formatSpeed(state.telemetry.upBytesPerSec) else "--"}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
-                    }
 
-                    // Lifecycle Actions Row
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        Spacer(Modifier.height(10.dp))
+
+                        SpeedSparkline(
+                            samples = state.speedHistory,
+                            active = connected,
+                            lineColor = if (connected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(42.dp)
+                        )
+                    }
+                }
+
+                // Right Bento: Runtime Preview Metrics
+                Card(
+                    modifier = Modifier
+                        .weight(0.85f)
+                        .fillMaxHeight(),
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.SpaceBetween
                     ) {
-                        OutlinedButton(
-                            onClick = onTogglePause,
-                            enabled = !busy && info.running,
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
-                        ) {
-                            Icon(
-                                if (info.paused) Icons.Outlined.PlayArrow else Icons.Outlined.Pause,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
+                        Text(
+                            text = "内核预览",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            PreviewMetricRow(
+                                label = "内存",
+                                value = if (info.running) Formatters.formatBytes(state.telemetry.memoryBytes) else "--"
                             )
-                            Spacer(Modifier.width(4.dp))
-                            Text(if (info.paused) "恢复" else "暂停", maxLines = 1)
-                        }
-                        OutlinedButton(
-                            onClick = onReload,
-                            enabled = !busy,
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
-                        ) {
-                            Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("热重载", maxLines = 1)
-                        }
-                        OutlinedButton(
-                            onClick = onRestart,
-                            enabled = !busy && info.running,
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
-                        ) {
-                            Icon(Icons.Outlined.RestartAlt, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("重启", maxLines = 1)
+                            PreviewMetricRow(label = "网卡", value = info.tunDev)
+                            PreviewMetricRow(label = "分应用", value = perAppSummary)
                         }
                     }
                 }
             }
         }
 
-        // Proxy Mode & Network Behavior Card
-        item {
+        // 3. Outbound Mode Switcher (Compact Single Card)
+        item(key = "outbound_mode") {
             Card(
                 shape = RoundedCornerShape(18.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
             ) {
                 Column(
-                    modifier = Modifier.fillMaxWidth().padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text("代理与网络行为", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("出站模式", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                            ProxyMode.entries.forEachIndexed { idx, mode ->
-                                SegmentedButton(
-                                    selected = !info.paused && info.mode == mode,
-                                    onClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onSetMode(mode)
-                                    },
-                                    shape = SegmentedButtonDefaults.itemShape(idx, ProxyMode.entries.size)
-                                ) {
-                                    Text(mode.label)
-                                }
-                            }
-                        }
-                    }
-
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("热点 / USB / 蓝牙共享", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                            TetherMode.entries.forEachIndexed { idx, mode ->
-                                SegmentedButton(
-                                    selected = info.tether == mode,
-                                    onClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onSetTether(mode)
-                                    },
-                                    shape = SegmentedButtonDefaults.itemShape(idx, TetherMode.entries.size)
-                                ) {
-                                    Text(mode.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                            }
-                        }
-                    }
-
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
+                        Text("出站模式", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = if (info.paused) "当前已暂停直连" else "当前：${info.mode.label}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        ProxyMode.entries.forEachIndexed { idx, mode ->
+                            SegmentedButton(
+                                selected = !info.paused && info.mode == mode,
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSetMode(mode)
+                                },
+                                shape = SegmentedButtonDefaults.itemShape(idx, ProxyMode.entries.size)
+                            ) {
+                                Text(mode.label)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. Clean Quick Preview List: Active Profile + Minimal Web Panel Entry
+        item(key = "quick_preview") {
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    // Active Profile Row
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onJumpProfiles)
+                            .padding(horizontal = 14.dp, vertical = 13.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(11.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (info.activeProfileType == "remote") Icons.Outlined.Public else Icons.Outlined.Description,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                        }
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("开机自动启动", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                             Text(
-                                "系统默认路由就绪后自动拉起内核",
+                                text = info.activeProfileName,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "当前配置 · 共 ${info.profileCount} 个，点击切换或更新",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
-                        Switch(
-                            checked = info.autoStart,
-                            onCheckedChange = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onToggleAutoStart(it)
+                        Icon(
+                            Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    HorizontalDivider(
+                        modifier = Modifier.padding(horizontal = 14.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                    )
+
+                    // Minimal External Web Panel Entry Row
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .alpha(if (info.running) 1f else 0.55f)
+                            .clickable(enabled = info.running, onClick = onOpenFlDash)
+                            .padding(horizontal = 14.dp, vertical = 13.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(11.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Outlined.OpenInBrowser,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(19.dp)
+                                )
                             }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "外部 Web 面板",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = if (info.running) "127.0.0.1:${info.port} · FlDash" else "启动内核后可打开外部面板",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Icon(
+                            Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
             }
         }
 
-        // Quick Actions: Native Proxies + FlDash External Panel
-        item {
+        // 5. Collapsible "More Network Options" Card (Default Collapsed to Keep Home Clean)
+        item(key = "more_network") {
+            val arrowRot by animateFloatAsState(
+                targetValue = if (moreNetworkExpanded) 180f else 0f,
+                animationSpec = tween(durationMillis = 220),
+                label = "moreNetChevron"
+            )
+
             Card(
                 shape = RoundedCornerShape(18.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
             ) {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text("节点与外部面板", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        "可直接在 App「代理」页切换策略组与并发测速，也可一键跳转你的 FlDash 面板管理连接与规则",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                Column(modifier = Modifier.fillMaxWidth()) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                moreNetworkExpanded = !moreNetworkExpanded
+                            }
+                            .padding(horizontal = 14.dp, vertical = 13.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        FilledTonalButton(
-                            onClick = onJumpProxies,
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Icon(Icons.Outlined.Public, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("原生选节点", maxLines = 1)
+                        Icon(
+                            imageVector = Icons.Outlined.Tune,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "更多网络选项",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "热点: ${info.tether.label} · 开机自启: ${if (info.autoStart) "开" else "关"}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
-                        OutlinedButton(
-                            onClick = onOpenFlDash,
-                            enabled = info.running,
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(12.dp)
+                        Icon(
+                            imageVector = Icons.Outlined.ExpandMore,
+                            contentDescription = if (moreNetworkExpanded) "收起" else "展开",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier
+                                .size(22.dp)
+                                .rotate(arrowRot)
+                        )
+                    }
+
+                    AnimatedVisibility(
+                        visible = moreNetworkExpanded,
+                        enter = expandVertically(
+                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
+                        ) + fadeIn(tween(180)),
+                        exit = shrinkVertically(tween(180)) + fadeOut(tween(140))
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Icon(Icons.Outlined.OpenInBrowser, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("打开 FlDash", maxLines = 1)
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
+
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    "热点 / USB / 蓝牙共享",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                                    TetherMode.entries.forEachIndexed { idx, mode ->
+                                        SegmentedButton(
+                                            selected = info.tether == mode,
+                                            onClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                onSetTether(mode)
+                                            },
+                                            shape = SegmentedButtonDefaults.itemShape(idx, TetherMode.entries.size)
+                                        ) {
+                                            Text(mode.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                }
+                            }
+
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("开机自动启动", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                    Text(
+                                        "系统默认路由就绪后自动拉起内核",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = info.autoStart,
+                                    onCheckedChange = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onToggleAutoStart(it)
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -480,33 +584,359 @@ fun HomeScreen(
 }
 
 @Composable
-private fun TelemetryTile(
-    label: String,
-    value: String,
-    modifier: Modifier = Modifier
+private fun HeroPowerCard(
+    running: Boolean,
+    paused: Boolean,
+    connected: Boolean,
+    modeLabel: String,
+    subtitle: String,
+    busy: Boolean,
+    powerBusy: Boolean,
+    okColor: Color,
+    warnColor: Color,
+    onTogglePower: () -> Unit,
+    onTogglePause: () -> Unit,
+    onReload: () -> Unit,
+    onRestart: () -> Unit
 ) {
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+    val dotColor by animateColorAsState(
+        targetValue = when {
+            connected -> okColor
+            paused -> warnColor
+            else -> MaterialTheme.colorScheme.outline
+        },
+        animationSpec = tween(280),
+        label = "heroDotColor"
+    )
+    val cardContainer by animateColorAsState(
+        targetValue = if (connected) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.24f)
+        } else {
+            MaterialTheme.colorScheme.surface
+        },
+        animationSpec = tween(320),
+        label = "heroCardBg"
+    )
+    val cardBorder by animateColorAsState(
+        targetValue = if (connected) {
+            okColor.copy(alpha = 0.55f)
+        } else if (paused) {
+            warnColor.copy(alpha = 0.55f)
+        } else {
+            MaterialTheme.colorScheme.outlineVariant
+        },
+        animationSpec = tween(320),
+        label = "heroCardBorder"
+    )
+
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val buttonScale by animateFloatAsState(
+        targetValue = if (pressed) 0.94f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "powerBtnScale"
+    )
+
+    val buttonContainer by animateColorAsState(
+        targetValue = if (running) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            MaterialTheme.colorScheme.primaryContainer
+        },
+        animationSpec = tween(260),
+        label = "powerBtnContainer"
+    )
+    val buttonContent by animateColorAsState(
+        targetValue = if (running) {
+            MaterialTheme.colorScheme.onPrimary
+        } else {
+            MaterialTheme.colorScheme.onPrimaryContainer
+        },
+        animationSpec = tween(260),
+        label = "powerBtnContent"
+    )
+
+    Card(
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(containerColor = cardContainer),
+        border = BorderStroke(if (connected) 1.25.dp else 1.dp, cardBorder)
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
+            modifier = Modifier.fillMaxWidth().padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    BreathingStatusDot(color = dotColor, breathing = connected)
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        AnimatedContent(
+                            targetState = when {
+                                !running -> "代理已关闭"
+                                paused -> "已暂停 · 直连"
+                                else -> "运行中 · $modeLabel"
+                            },
+                            transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+                            label = "heroTitle"
+                        ) { title ->
+                            Text(
+                                text = title,
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Spacer(Modifier.width(10.dp))
+
+                Button(
+                    onClick = onTogglePower,
+                    enabled = !busy,
+                    interactionSource = interactionSource,
+                    shape = RoundedCornerShape(999.dp),
+                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = buttonContainer,
+                        contentColor = buttonContent
+                    ),
+                    modifier = Modifier.scale(buttonScale)
+                ) {
+                    AnimatedContent(
+                        targetState = if (powerBusy) "busy" else if (running) "stop" else "start",
+                        transitionSpec = {
+                            (fadeIn(tween(160)) + scaleIn(animationSpec = tween(160), initialScale = 0.85f)) togetherWith
+                                (fadeOut(tween(120)) + scaleOut(animationSpec = tween(120), targetScale = 0.85f))
+                        },
+                        label = "powerBtnIcon"
+                    ) { phase ->
+                        when (phase) {
+                            "busy" -> CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = buttonContent
+                            )
+                            else -> Icon(
+                                Icons.Outlined.PowerSettingsNew,
+                                contentDescription = null,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (running) "停止" else "启动",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+
+            // Lifecycle quick strip only revealed while running
+            AnimatedVisibility(
+                visible = running,
+                enter = expandVertically(spring(stiffness = Spring.StiffnessMediumLow)) + fadeIn(tween(200)),
+                exit = shrinkVertically(tween(180)) + fadeOut(tween(140))
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onTogglePause,
+                        enabled = !busy,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                    ) {
+                        Icon(
+                            if (paused) Icons.Outlined.PlayArrow else Icons.Outlined.Pause,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (paused) "恢复" else "暂停", maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = onReload,
+                        enabled = !busy,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                    ) {
+                        Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("热重载", maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = onRestart,
+                        enabled = !busy,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                    ) {
+                        Icon(Icons.Outlined.RestartAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("重启", maxLines = 1)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BreathingStatusDot(color: Color, breathing: Boolean) {
+    Box(modifier = Modifier.size(22.dp), contentAlignment = Alignment.Center) {
+        if (breathing) {
+            val infinite = rememberInfiniteTransition(label = "statusBreath")
+            val haloScale by infinite.animateFloat(
+                initialValue = 0.7f,
+                targetValue = 1.65f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 1500, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Restart
+                ),
+                label = "haloScale"
             )
-            Text(
-                text = value,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+            val haloAlpha by infinite.animateFloat(
+                initialValue = 0.42f,
+                targetValue = 0f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 1500, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Restart
+                ),
+                label = "haloAlpha"
+            )
+            Box(
+                modifier = Modifier
+                    .size(13.dp)
+                    .scale(haloScale)
+                    .clip(CircleShape)
+                    .background(color.copy(alpha = haloAlpha))
             )
         }
+        Box(
+            modifier = Modifier
+                .size(11.dp)
+                .clip(CircleShape)
+                .background(color)
+        )
+    }
+}
+
+@Composable
+private fun PreviewMetricRow(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun SpeedSparkline(
+    samples: List<Pair<Long, Long>>,
+    active: Boolean,
+    lineColor: Color,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val padY = 4.dp.toPx()
+        val usableH = (h - padY * 2f).coerceAtLeast(1f)
+
+        val values = if (samples.size >= 2) {
+            samples.map { (up, down) -> (up + down).toFloat() }
+        } else {
+            listOf(0f, 0f)
+        }
+        val maxVal = (values.maxOrNull() ?: 0f).coerceAtLeast(1024f)
+
+        if (!active || values.all { it <= 0f }) {
+            val baseY = h - padY
+            drawLine(
+                color = lineColor.copy(alpha = 0.28f),
+                start = Offset(0f, baseY),
+                end = Offset(w, baseY),
+                strokeWidth = 1.6.dp.toPx(),
+                cap = StrokeCap.Round
+            )
+            return@Canvas
+        }
+
+        val stepX = w / (values.size - 1).coerceAtLeast(1)
+        val pts = values.mapIndexed { idx, v ->
+            val x = idx * stepX
+            val norm = (v / maxVal).coerceIn(0f, 1f)
+            val y = h - padY - norm * usableH
+            Offset(x, y)
+        }
+
+        val strokePath = Path().apply {
+            moveTo(pts.first().x, pts.first().y)
+            for (i in 0 until pts.lastIndex) {
+                val p0 = pts[i]
+                val p1 = pts[i + 1]
+                val midX = (p0.x + p1.x) * 0.5f
+                cubicTo(midX, p0.y, midX, p1.y, p1.x, p1.y)
+            }
+        }
+
+        val fillPath = Path().apply {
+            addPath(strokePath)
+            lineTo(pts.last().x, h)
+            lineTo(pts.first().x, h)
+            close()
+        }
+
+        drawPath(
+            path = fillPath,
+            brush = Brush.verticalGradient(
+                colors = listOf(lineColor.copy(alpha = 0.26f), Color.Transparent),
+                startY = 0f,
+                endY = h
+            )
+        )
+        drawPath(
+            path = strokePath,
+            color = lineColor,
+            style = Stroke(
+                width = 2.dp.toPx(),
+                cap = StrokeCap.Round,
+                join = StrokeJoin.Round
+            )
+        )
     }
 }

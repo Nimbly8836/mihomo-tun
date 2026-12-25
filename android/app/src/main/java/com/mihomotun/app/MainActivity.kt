@@ -9,11 +9,15 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -255,25 +259,13 @@ private fun MihomoAppShell(
                             if (state.info.version.isNotBlank()) {
                                 Surface(
                                     shape = RoundedCornerShape(6.dp),
-                                    color = if (state.info.engine == "meow") {
-                                        MaterialTheme.colorScheme.tertiaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceVariant
-                                    }
+                                    color = MaterialTheme.colorScheme.surfaceVariant
                                 ) {
                                     Text(
-                                        text = if (state.info.engine == "meow") {
-                                            "Rust · ${state.info.version}"
-                                        } else {
-                                            state.info.version
-                                        },
+                                        text = state.info.version,
                                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = if (state.info.engine == "meow") {
-                                            MaterialTheme.colorScheme.onTertiaryContainer
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        }
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                             }
@@ -362,85 +354,91 @@ private fun MihomoAppShell(
                     }
 
                     else -> {
-                        when (currentTab) {
-                            AppTab.HOME -> HomeScreen(
-                                state = state,
-                                isDark = isDark,
-                                onTogglePower = { viewModel.togglePower() },
-                                onTogglePause = { viewModel.togglePause() },
-                                onReload = { viewModel.reloadCore() },
-                                onRestart = { viewModel.restartCore() },
-                                onSetMode = { viewModel.setProxyMode(it) },
-                                onSetTether = { viewModel.setTetherMode(it) },
-                                onToggleAutoStart = { viewModel.setAutoStart(it) },
-                                onClearValErr = { viewModel.clearValErr() },
-                                onJumpProfiles = { onSelectTab(AppTab.PROFILES) },
-                                onJumpProxies = { onSelectTab(AppTab.PROXIES) },
-                                onOpenFlDash = onOpenFlDash
-                            )
+                        AnimatedContent(
+                            targetState = currentTab,
+                            transitionSpec = {
+                                (fadeIn(tween(200)) + scaleIn(initialScale = 0.985f, animationSpec = tween(200))) togetherWith
+                                    fadeOut(tween(140))
+                            },
+                            label = "mainTabTransition"
+                        ) { tab ->
+                            when (tab) {
+                                AppTab.HOME -> HomeScreen(
+                                    state = state,
+                                    isDark = isDark,
+                                    onTogglePower = { viewModel.togglePower() },
+                                    onTogglePause = { viewModel.togglePause() },
+                                    onReload = { viewModel.reloadCore() },
+                                    onRestart = { viewModel.restartCore() },
+                                    onSetMode = { viewModel.setProxyMode(it) },
+                                    onSetTether = { viewModel.setTetherMode(it) },
+                                    onToggleAutoStart = { viewModel.setAutoStart(it) },
+                                    onClearValErr = { viewModel.clearValErr() },
+                                    onJumpProfiles = { onSelectTab(AppTab.PROFILES) },
+                                    onOpenFlDash = onOpenFlDash
+                                )
 
-                            AppTab.PROXIES -> ProxiesScreen(
-                                state = state,
-                                isDark = isDark,
-                                onRefresh = { viewModel.loadProxies() },
-                                onSelectNode = { g, n -> viewModel.selectProxyNode(g, n) },
-                                onUnfixGroup = { viewModel.unfixGroup(it) },
-                                onTestGroup = { viewModel.testGroupDelay(it) },
-                                onTestNode = { viewModel.testSingleNodeDelay(it) },
-                                onUpdateProvider = { viewModel.updateProxyProvider(it) },
-                                onUpdateAllProviders = { viewModel.updateAllProxyProviders() }
-                            )
+                                AppTab.PROXIES -> ProxiesScreen(
+                                    state = state,
+                                    isDark = isDark,
+                                    onRefresh = { viewModel.loadProxies() },
+                                    onSelectNode = { g, n -> viewModel.selectProxyNode(g, n) },
+                                    onUnfixGroup = { viewModel.unfixGroup(it) },
+                                    onTestGroup = { viewModel.testGroupDelay(it) },
+                                    onTestNode = { viewModel.testSingleNodeDelay(it) },
+                                    onUpdateProvider = { viewModel.updateProxyProvider(it) },
+                                    onUpdateAllProviders = { viewModel.updateAllProxyProviders() }
+                                )
 
-                            AppTab.PROFILES -> ProfilesScreen(
-                                state = state,
-                                onRefresh = { viewModel.loadProfiles() },
-                                onSaveProfile = { id, type, name, url, ua, fetchMode, fetchNow, activateNow, onDone ->
-                                    viewModel.saveProfile(
-                                        id, type, name, url, ua, fetchMode, fetchNow, activateNow, onDone
-                                    )
-                                },
-                                onUpdateProfile = { viewModel.updateProfile(it) },
-                                onUpdateAll = { viewModel.updateAllProfiles() },
-                                onSwitchProfile = { viewModel.switchProfile(it) },
-                                onDeleteProfile = { viewModel.deleteProfile(it) },
-                                onReadYaml = { viewModel.readProfileYaml(it) },
-                                onSaveYaml = { item, yaml, onOk -> viewModel.saveProfileYaml(item, yaml, onOk) },
-                                onCopied = { msg -> viewModel.showBanner(msg, type = BannerType.SUCCESS, autoDismissMs = 1500L) }
-                            )
+                                AppTab.PROFILES -> ProfilesScreen(
+                                    state = state,
+                                    onRefresh = { viewModel.loadProfiles() },
+                                    onSaveProfile = { id, type, name, url, ua, fetchMode, fetchNow, activateNow, onDone ->
+                                        viewModel.saveProfile(
+                                            id, type, name, url, ua, fetchMode, fetchNow, activateNow, onDone
+                                        )
+                                    },
+                                    onUpdateProfile = { viewModel.updateProfile(it) },
+                                    onUpdateAll = { viewModel.updateAllProfiles() },
+                                    onSwitchProfile = { viewModel.switchProfile(it) },
+                                    onDeleteProfile = { viewModel.deleteProfile(it) },
+                                    onReadYaml = { viewModel.readProfileYaml(it) },
+                                    onSaveYaml = { item, yaml, onOk -> viewModel.saveProfileYaml(item, yaml, onOk) },
+                                    onCopied = { msg -> viewModel.showBanner(msg, type = BannerType.SUCCESS, autoDismissMs = 1500L) }
+                                )
 
-                            AppTab.SETTINGS -> SettingsScreen(
-                                state = state,
-                                onLoadOverrides = { viewModel.loadOverrides() },
-                                onSwitchEngine = { viewModel.switchEngine(it) },
-                                onInstallMeow = { viewModel.installMeowEngine() },
-                                onUpdateDraft = { viewModel.updateDraftOverrides(it) },
-                                onApplyBankingPreset = { viewModel.applyBankingStealthPreset() },
-                                onApplyPowerSavePreset = { viewModel.applyPowerSavePreset() },
-                                onSaveOverrides = { viewModel.saveOverrides() },
-                                onLoadApps = { viewModel.loadInstalledApps(it) },
-                                onSetPerAppMode = { viewModel.setPerAppMode(it) },
-                                onTogglePackage = { viewModel.togglePackageSelection(it) },
-                                onClearPackages = { viewModel.clearSelectedPackages() },
-                                onSnapshotPinnedOrder = { viewModel.snapshotPinnedOrder() },
-                                onSavePerApp = { viewModel.savePerApp() }
-                            )
+                                AppTab.SETTINGS -> SettingsScreen(
+                                    state = state,
+                                    onLoadOverrides = { viewModel.loadOverrides() },
+                                    onUpdateDraft = { viewModel.updateDraftOverrides(it) },
+                                    onApplyBankingPreset = { viewModel.applyBankingStealthPreset() },
+                                    onApplyPowerSavePreset = { viewModel.applyPowerSavePreset() },
+                                    onSaveOverrides = { viewModel.saveOverrides() },
+                                    onLoadApps = { viewModel.loadInstalledApps(it) },
+                                    onSetPerAppMode = { viewModel.setPerAppMode(it) },
+                                    onTogglePackage = { viewModel.togglePackageSelection(it) },
+                                    onClearPackages = { viewModel.clearSelectedPackages() },
+                                    onSnapshotPinnedOrder = { viewModel.snapshotPinnedOrder() },
+                                    onSavePerApp = { viewModel.savePerApp() }
+                                )
 
-                            AppTab.OPS -> OpsScreen(
-                                state = state,
-                                isDark = isDark,
-                                onRefresh = { silent -> viewModel.loadOps(silent) },
-                                onStartPowerSession = { viewModel.startPowerSession() },
-                                onFinishPowerSession = { viewModel.finishPowerSession() },
-                                onCancelPowerSession = { viewModel.cancelPowerSession() },
-                                onClearPowerHistory = { viewModel.clearPowerHistory() },
-                                onCheckAppUpdate = { viewModel.checkForAppUpdate(silent = false) },
-                                onDownloadAndInstallUpdate = onDownloadAndInstallUpdate,
-                                onOpenUrl = onOpenUrl,
-                                onUpdateCore = { viewModel.updateCoreOnline() },
-                                onCleanupRoutes = { viewModel.cleanupRoutes() },
-                                onClearLogs = { viewModel.clearLogs() },
-                                onCopied = { msg -> viewModel.showBanner(msg, type = BannerType.SUCCESS, autoDismissMs = 1500L) }
-                            )
+                                AppTab.OPS -> OpsScreen(
+                                    state = state,
+                                    isDark = isDark,
+                                    onRefresh = { silent -> viewModel.loadOps(silent) },
+                                    onStartPowerSession = { viewModel.startPowerSession() },
+                                    onFinishPowerSession = { viewModel.finishPowerSession() },
+                                    onCancelPowerSession = { viewModel.cancelPowerSession() },
+                                    onClearPowerHistory = { viewModel.clearPowerHistory() },
+                                    onCheckAppUpdate = { viewModel.checkForAppUpdate(silent = false) },
+                                    onDownloadAndInstallUpdate = onDownloadAndInstallUpdate,
+                                    onOpenUrl = onOpenUrl,
+                                    onUpdateCore = { viewModel.updateCoreOnline() },
+                                    onCleanupRoutes = { viewModel.cleanupRoutes() },
+                                    onClearLogs = { viewModel.clearLogs() },
+                                    onCopied = { msg -> viewModel.showBanner(msg, type = BannerType.SUCCESS, autoDismissMs = 1500L) }
+                                )
+                            }
                         }
                     }
                 }

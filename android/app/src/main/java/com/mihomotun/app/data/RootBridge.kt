@@ -72,9 +72,6 @@ object RootBridge {
             running = kv["running"] == "1",
             paused = kv["paused"] == "1",
             mode = ProxyMode.fromWire(kv["mode"]),
-            engine = if (kv["engine"] == "meow") "meow" else "mihomo",
-            meowInstalled = kv["meow_installed"] == "1",
-            meowVersion = kv["meow_version"].orEmpty(),
             version = kv["version"].orEmpty(),
             port = kv["port"]?.toIntOrNull() ?: 9090,
             secret = kv["secret"].orEmpty(),
@@ -255,10 +252,6 @@ object RootBridge {
     suspend fun startCoreUpdate() { exec("nohup sh $DIR/update_core.sh >/dev/null 2>&1 &") }
     suspend fun readCoreUpdateTail(): String = exec("tail -n 3 $DIR/logs/update.log 2>/dev/null")
 
-    suspend fun setEngine(engine: String): String = exec("sh $CTL engine ${quote(engine)} 2>&1")
-    suspend fun startInstallMeow() { exec("nohup sh $CTL install_meow >/dev/null 2>&1 &") }
-    suspend fun readMeowInstallTail(): String = exec("tail -n 3 $DIR/logs/meow_install.log 2>/dev/null")
-
     // ---------- Power & Resource Telemetry ----------
 
     suspend fun readPowerSample(coreRunning: Boolean, coreMode: String): PowerSample {
@@ -283,9 +276,6 @@ object RootBridge {
             P="$(cat $DIR/run/core.pid 2>/dev/null)"
             if [ -z "${'$'}P" ] || [ ! -d "/proc/${'$'}P" ]; then
               P="$(pidof mihomo 2>/dev/null | awk '{print ${'$'}1}')"
-            fi
-            if [ -z "${'$'}P" ] || [ ! -d "/proc/${'$'}P" ]; then
-              P="$(pidof meow 2>/dev/null | awk '{print ${'$'}1}')"
             fi
             printf 'pid=%s\n' "${'$'}P"
             if [ -n "${'$'}P" ] && [ -r "/proc/${'$'}P/stat" ]; then

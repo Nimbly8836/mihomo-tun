@@ -54,6 +54,9 @@ if [ -d "$MODPATH/ui/fldash" ]; then
   cp -af "$MODPATH/ui/fldash/." "$DIR/data/ui/fldash/"
 fi
 
+# Clean up any leftover experimental Rust binary/state from earlier builds
+rm -f "$DIR/bin/meow" "$DIR/core_engine" "$DIR/.meow_version" "$DIR/logs/meow_install.log" 2>/dev/null || true
+
 ui_print "- 安装控制脚本"
 cp -f "$MODPATH/ctl.sh" "$DIR/ctl.sh"
 cp -f "$MODPATH/update_core.sh" "$DIR/update_core.sh"

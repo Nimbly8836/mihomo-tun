@@ -26,9 +26,6 @@ class ParsersTest {
             running=1
             paused=0
             mode=rule
-            engine=meow
-            meow_installed=1
-            meow_version=0.33.3
             version=v1.19.35
             port=29090
             secret=s3cr3t!@&key
@@ -55,9 +52,6 @@ class ParsersTest {
         assertTrue(info.running)
         assertFalse(info.paused)
         assertEquals(ProxyMode.RULE, info.mode)
-        assertEquals("meow", info.engine)
-        assertTrue(info.meowInstalled)
-        assertEquals("0.33.3", info.meowVersion)
         assertEquals("v1.19.35", info.version)
         assertEquals(29090, info.port)
         assertEquals("s3cr3t!@&key", info.secret)

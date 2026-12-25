@@ -55,6 +55,7 @@ data class MainUiState(
     val moduleInstalled: Boolean = true,
     val info: SystemInfo = SystemInfo(),
     val telemetry: LiveTelemetry = LiveTelemetry(),
+    val speedHistory: List<Pair<Long, Long>> = emptyList(),
     val busyAction: String? = null,
     val refreshing: Boolean = false,
     val banner: StatusBanner? = null,
@@ -96,9 +97,6 @@ data class MainUiState(
     val logsText: String = "",
     val coreUpdating: Boolean = false,
     val coreUpdateMsg: String = "",
-    val engineSwitching: Boolean = false,
-    val meowInstalling: Boolean = false,
-    val meowInstallMsg: String = "",
     val powerSampling: Boolean = false,
     val powerCurrent: PowerSample? = null,
     val powerBaseline: PowerSample? = null,
@@ -222,6 +220,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     upBytesPerSec = 264_000L,
                     downBytesPerSec = 4_820_000L,
                     memoryBytes = 40_370_176L
+                ),
+                speedHistory = listOf(
+                    48_000L to 420_000L,
+                    72_000L to 890_000L,
+                    110_000L to 1_650_000L,
+                    95_000L to 1_420_000L,
+                    160_000L to 2_840_000L,
+                    210_000L to 3_620_000L,
+                    185_000L to 2_980_000L,
+                    240_000L to 4_120_000L,
+                    290_000L to 5_240_000L,
+                    220_000L to 3_890_000L,
+                    195_000L to 3_410_000L,
+                    275_000L to 4_960_000L,
+                    310_000L to 5_480_000L,
+                    264_000L to 4_820_000L
                 ),
                 proxies = ProxiesSnapshot(
                     groups = listOf(
@@ -378,7 +392,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             trafficJob?.cancel()
             memoryJob?.cancel()
             telemetryTarget = null
-            _state.update { it.copy(telemetry = LiveTelemetry()) }
+            _state.update { it.copy(telemetry = LiveTelemetry(), speedHistory = emptyList()) }
             return
         }
         val target = info.port to info.secret
@@ -388,7 +402,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         memoryJob?.cancel()
         trafficJob = viewModelScope.launch {
             MihomoApiClient.observeTraffic(info.port, info.secret).collect { (up, down) ->
-                _state.update { it.copy(telemetry = it.telemetry.copy(upBytesPerSec = up, downBytesPerSec = down)) }
+                _state.update { cur ->
+                    val nextHistory = (cur.speedHistory + (up to down)).takeLast(24)
+                    cur.copy(
+                        telemetry = cur.telemetry.copy(upBytesPerSec = up, downBytesPerSec = down),
+                        speedHistory = nextHistory
+                    )
+                }
             }
         }
         memoryJob = viewModelScope.launch {
@@ -1205,57 +1225,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _state.update { it.copy(updateDownloading = false, updateError = e.message) }
                 showBanner("下载更新失败", e.message, BannerType.ERROR, 4000L)
             }
-        }
-    }
-
-    fun switchEngine(target: String) {
-        if (isDemoMode || _state.value.engineSwitching || _state.value.meowInstalling) return
-        val label = if (target == "meow") "Meow-rs (Rust · 实验性)" else "Mihomo (Go · 稳定)"
-        viewModelScope.launch {
-            _state.update { it.copy(engineSwitching = true) }
-            showBanner("正在切换内核至 $label…", "正在校验配置并平滑重启", BannerType.LOADING)
-            try {
-                val out = RootBridge.setEngine(target)
-                if (out.contains("engine=$target")) {
-                    showBanner("已切换至 $label", type = BannerType.SUCCESS, autoDismissMs = 2800L)
-                } else {
-                    showBanner("切换失败（已自动回退）", out.removePrefix("error:").trim().take(140), BannerType.ERROR, 5000L)
-                }
-                refreshInfo(silent = true)
-                if (_state.value.info.running) loadProxies(silent = true)
-            } finally {
-                _state.update { it.copy(engineSwitching = false) }
-            }
-        }
-    }
-
-    fun installMeowEngine() {
-        if (isDemoMode || _state.value.meowInstalling) return
-        viewModelScope.launch {
-            _state.update { it.copy(meowInstalling = true, meowInstallMsg = "正在查询 meow-rs 最新版本…") }
-            showBanner("开始下载 Meow-rs (Rust · 实验性)…", "约 9.4 MB，请保持网络连接", BannerType.LOADING)
-            RootBridge.startInstallMeow()
-            repeat(90) {
-                delay(2000)
-                val tail = RootBridge.readMeowInstallTail()
-                if (tail.isNotBlank()) {
-                    val lastLine = tail.lines().lastOrNull { it.isNotBlank() }.orEmpty()
-                    _state.update { it.copy(meowInstallMsg = lastLine) }
-                    if (tail.contains("installed:")) {
-                        _state.update { it.copy(meowInstalling = false) }
-                        showBanner("Meow-rs 安装完成", "现在可点击上方切换到 Rust 实验性内核", BannerType.SUCCESS, 3600L)
-                        refreshInfo(silent = true)
-                        return@launch
-                    }
-                    if (tail.contains("failed:")) {
-                        _state.update { it.copy(meowInstalling = false) }
-                        showBanner("Meow-rs 下载/安装失败", lastLine, BannerType.ERROR, 4500L)
-                        return@launch
-                    }
-                }
-            }
-            _state.update { it.copy(meowInstalling = false, meowInstallMsg = "下载超时，请检查网络后重试") }
-            showBanner("Meow-rs 下载超时", type = BannerType.WARNING)
         }
     }
 

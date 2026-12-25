@@ -44,9 +44,6 @@ data class SystemInfo(
     val running: Boolean = false,
     val paused: Boolean = false,
     val mode: ProxyMode = ProxyMode.RULE,
-    val engine: String = "mihomo", // "mihomo" | "meow"
-    val meowInstalled: Boolean = false,
-    val meowVersion: String = "",
     val version: String = "",
     val port: Int = 9090,
     val secret: String = "",
