@@ -1,0 +1,108 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Left vertical satin-silver pillar (0.000 deg straight, comfortably inside 66dp safe zone) -->
+    <path android:pathData="M38.10,36.00 L40.10,36.00 Q42.70,36.00 42.70,38.60 L42.70,69.40 Q42.70,72.00 40.10,72.00 L38.10,72.00 Q35.50,72.00 35.50,69.40 L35.50,38.60 Q35.50,36.00 38.10,36.00 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="39.10"
+                android:endY="72.00"
+                android:startX="39.10"
+                android:startY="36.00"
+                android:type="linear">
+                <item android:color="#FFF5F9FF" android:offset="0.0" />
+                <item android:color="#FFE2EAF5" android:offset="0.45" />
+                <item android:color="#FFBCCADE" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Right vertical satin-silver pillar (exact mirror twin) -->
+    <path android:pathData="M67.90,36.00 L69.90,36.00 Q72.50,36.00 72.50,38.60 L72.50,69.40 Q72.50,72.00 69.90,72.00 L67.90,72.00 Q65.30,72.00 65.30,69.40 L65.30,38.60 Q65.30,36.00 67.90,36.00 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="68.90"
+                android:endY="72.00"
+                android:startX="68.90"
+                android:startY="36.00"
+                android:type="linear">
+                <item android:color="#FFF5F9FF" android:offset="0.0" />
+                <item android:color="#FFE2EAF5" android:offset="0.45" />
+                <item android:color="#FFBCCADE" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Soft vector cast shadow from left V-arm onto left silver pillar -->
+    <group>
+        <clip-path android:pathData="M38.10,36.00 L40.10,36.00 Q42.70,36.00 42.70,38.60 L42.70,69.40 Q42.70,72.00 40.10,72.00 L38.10,72.00 Q35.50,72.00 35.50,69.40 L35.50,38.60 Q35.50,36.00 38.10,36.00 Z" />
+        <path android:pathData="M35.50,38.60 L42.70,50.90 L42.70,54.40 L35.50,42.10 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:endX="36.85"
+                    android:endY="46.07"
+                    android:startX="39.10"
+                    android:startY="44.75"
+                    android:type="linear">
+                    <item android:color="#52041824" android:offset="0.0" />
+                    <item android:color="#00041824" android:offset="1.0" />
+                </gradient>
+            </aapt:attr>
+        </path>
+    </group>
+
+    <!-- Soft vector cast shadow from right V-arm onto right silver pillar -->
+    <group>
+        <clip-path android:pathData="M67.90,36.00 L69.90,36.00 Q72.50,36.00 72.50,38.60 L72.50,69.40 Q72.50,72.00 69.90,72.00 L67.90,72.00 Q65.30,72.00 65.30,69.40 L65.30,38.60 Q65.30,36.00 67.90,36.00 Z" />
+        <path android:pathData="M72.50,38.60 L65.30,50.90 L65.30,54.40 L72.50,42.10 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:endX="71.15"
+                    android:endY="46.07"
+                    android:startX="68.90"
+                    android:startY="44.75"
+                    android:type="linear">
+                    <item android:color="#52041824" android:offset="0.0" />
+                    <item android:color="#00041824" android:offset="1.0" />
+                </gradient>
+            </aapt:attr>
+        </path>
+    </group>
+
+    <!-- Left arm of razor-sharp deep-V emerald glass ribbon (0.000 deg exact parallel diagonals) -->
+    <path android:pathData="M38.10,36.00 L41.90,36.00 Q42.32,36.00 42.54,36.36 L54.00,56.15 L54.00,70.20 L35.50,38.60 Q35.50,36.00 38.10,36.00 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="54.00"
+                android:endY="70.20"
+                android:startX="35.50"
+                android:startY="36.00"
+                android:type="linear">
+                <item android:color="#ED6EE7B7" android:offset="0.0" />
+                <item android:color="#F210B981" android:offset="0.42" />
+                <item android:color="#F70891B2" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Right arm of razor-sharp deep-V teal-cyan glass ribbon (meets cleanly at x=54.00 sharp fold) -->
+    <path android:pathData="M69.90,36.00 L66.10,36.00 Q65.68,36.00 65.46,36.36 L54.00,56.15 L54.00,70.20 L72.50,38.60 Q72.50,36.00 69.90,36.00 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="54.00"
+                android:endY="70.20"
+                android:startX="72.50"
+                android:startY="36.00"
+                android:type="linear">
+                <item android:color="#F25EEAD4" android:offset="0.0" />
+                <item android:color="#F514B8A6" android:offset="0.45" />
+                <item android:color="#FA06B6D4" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>
