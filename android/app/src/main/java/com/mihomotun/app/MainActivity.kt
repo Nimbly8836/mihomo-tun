@@ -165,7 +165,13 @@ class MainActivity : ComponentActivity() {
                         }
                     },
                     themeToggle = {
-                        ThemeToggleIconButton(isDark = isDark, controller = themeController)
+                        ThemeToggleIconButton(
+                            isDark = isDark,
+                            controller = themeController,
+                            onPrefSelected = { pref ->
+                                viewModel.showBanner("外观主题：${pref.label}", type = BannerType.INFO, autoDismissMs = 1500L)
+                            }
+                        )
                     },
                     onOpenUrl = { url ->
                         val ok = runCatching {

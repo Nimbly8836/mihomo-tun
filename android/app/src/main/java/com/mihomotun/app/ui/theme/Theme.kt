@@ -3,21 +3,32 @@ package com.mihomotun.app.ui.theme
 import android.content.Context
 import android.os.Build
 import android.provider.Settings
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.BrightnessAuto
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.LightMode
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
@@ -29,13 +40,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.ClipOp
@@ -50,6 +59,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
@@ -103,10 +113,10 @@ private val NeutralDarkScheme = darkColorScheme(
     onError = Color(0xFF18181B),
 )
 
-enum class ThemePref(val key: String) {
-    SYSTEM("system"),
-    LIGHT("light"),
-    DARK("dark");
+enum class ThemePref(val key: String, val label: String) {
+    SYSTEM("system", "跟随系统"),
+    LIGHT("light", "浅色模式"),
+    DARK("dark", "深色模式");
 
     companion object {
         fun fromKey(raw: String?): ThemePref = entries.firstOrNull { it.key == raw } ?: SYSTEM
@@ -129,23 +139,18 @@ private fun isReducedMotion(context: Context): Boolean = try {
 
 @Stable
 class ThemeRippleController(
-    private val context: Context,
     initialPref: ThemePref,
-    private val onRequestToggle: (origin: Offset, nextDark: Boolean) -> Unit
+    private val onRequestSetPref: (origin: Offset, nextPref: ThemePref) -> Unit
 ) {
     var pref by mutableStateOf(initialPref)
         internal set
 
-    fun toggle(origin: Offset, currentlyDark: Boolean) {
-        onRequestToggle(origin, !currentlyDark)
+    fun setPreference(origin: Offset, nextPref: ThemePref) {
+        onRequestSetPref(origin, nextPref)
     }
 
-    internal fun persist(next: ThemePref) {
-        pref = next
-        context.getSharedPreferences("mihomo_tun_prefs", Context.MODE_PRIVATE)
-            .edit()
-            .putString("theme_pref", next.key)
-            .apply()
+    fun toggle(origin: Offset, currentlyDark: Boolean) {
+        onRequestSetPref(origin, if (currentlyDark) ThemePref.LIGHT else ThemePref.DARK)
     }
 }
 
@@ -171,7 +176,8 @@ fun MihomoTunTheme(
 }
 
 /**
- * Telegram / VitePress style circular-ripple Light/Dark theme transition container:
+ * Telegram / VitePress style circular-ripple Light/Dark/System theme transition container:
+ * - Supports SYSTEM / LIGHT / DARK persisted preferences.
  * - Light -> Dark: new dark theme expands outward 0 -> R
  * - Dark -> Light: old dark snapshot shrinks inward R -> 0 revealing light theme underneath
  * - 450ms cubic-bezier(0.4, 0, 0.2, 1), rapid-click guard, reduced-motion fallback.
@@ -198,6 +204,10 @@ fun CircularRippleThemeRoot(
         ThemePref.DARK -> true
     }
 
+    val latestSysDark by rememberUpdatedState(sysDark)
+    val latestIsDark by rememberUpdatedState(isDark)
+    val latestPref by rememberUpdatedState(pref)
+
     SideEffect {
         onDarkChanged(isDark)
     }
@@ -210,17 +220,28 @@ fun CircularRippleThemeRoot(
     var animating by remember { mutableStateOf(false) }
     val progress = remember { Animatable(0f) }
 
-    val controller = remember {
-        ThemeRippleController(context, savedPref) { tapOrigin, nextDark ->
-            if (animating) return@ThemeRippleController
-            val nextPref = if (nextDark) ThemePref.DARK else ThemePref.LIGHT
+    fun persistPref(next: ThemePref) {
+        pref = next
+        context.getSharedPreferences("mihomo_tun_prefs", Context.MODE_PRIVATE)
+            .edit()
+            .putString("theme_pref", next.key)
+            .apply()
+    }
 
-            if (isReducedMotion(context) || rootSize.width <= 0 || rootSize.height <= 0) {
-                pref = nextPref
-                context.getSharedPreferences("mihomo_tun_prefs", Context.MODE_PRIVATE)
-                    .edit()
-                    .putString("theme_pref", nextPref.key)
-                    .apply()
+    val controller = remember {
+        ThemeRippleController(savedPref) { tapOrigin, nextPref ->
+            if (animating || nextPref == latestPref) return@ThemeRippleController
+
+            val nextDark = when (nextPref) {
+                ThemePref.SYSTEM -> latestSysDark
+                ThemePref.LIGHT -> false
+                ThemePref.DARK -> true
+            }
+
+            // If visual light/dark appearance doesn't change (e.g. Dark -> System while system is dark),
+            // persist immediately without an unnecessary ripple flash.
+            if (nextDark == latestIsDark || isReducedMotion(context) || rootSize.width <= 0 || rootSize.height <= 0) {
+                persistPref(nextPref)
                 return@ThemeRippleController
             }
 
@@ -229,11 +250,7 @@ fun CircularRippleThemeRoot(
                 try {
                     val captured = runCatching { graphicsLayer.toImageBitmap() }.getOrNull()
                     if (captured == null) {
-                        pref = nextPref
-                        context.getSharedPreferences("mihomo_tun_prefs", Context.MODE_PRIVATE)
-                            .edit()
-                            .putString("theme_pref", nextPref.key)
-                            .apply()
+                        persistPref(nextPref)
                         return@launch
                     }
                     val cx = if (tapOrigin == Offset.Unspecified) rootSize.width / 2f else tapOrigin.x
@@ -250,11 +267,7 @@ fun CircularRippleThemeRoot(
                     progress.snapTo(0f)
 
                     // Flip theme synchronously underneath the snapshot overlay
-                    pref = nextPref
-                    context.getSharedPreferences("mihomo_tun_prefs", Context.MODE_PRIVATE)
-                        .edit()
-                        .putString("theme_pref", nextPref.key)
-                        .apply()
+                    persistPref(nextPref)
 
                     progress.animateTo(
                         targetValue = 1f,
@@ -315,7 +328,6 @@ fun CircularRippleThemeRoot(
                         }
                     } else {
                         // Light -> Dark: old light snapshot on top, punched out by expanding hole 0 -> R
-                        // so the new dark UI underneath expands seamlessly 0 -> R!
                         val r = maxRadius * p
                         val hole = Path().apply {
                             addOval(
@@ -341,50 +353,100 @@ fun CircularRippleThemeRoot(
 fun ThemeToggleIconButton(
     isDark: Boolean,
     controller: ThemeRippleController,
+    onPrefSelected: (ThemePref) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val haptic = LocalHapticFeedback.current
     var centerInRoot by remember { mutableStateOf(Offset.Unspecified) }
+    var menuExpanded by remember { mutableStateOf(false) }
 
-    val animSpec = tween<Float>(durationMillis = 300, easing = RippleEasing)
-    val sunScale by animateFloatAsState(if (isDark) 0.5f else 1f, animSpec, label = "sunScale")
-    val sunAlpha by animateFloatAsState(if (isDark) 0f else 1f, animSpec, label = "sunAlpha")
-    val sunRot by animateFloatAsState(if (isDark) -90f else 0f, animSpec, label = "sunRot")
+    val currentPref = controller.pref
 
-    val moonScale by animateFloatAsState(if (isDark) 1f else 0.5f, animSpec, label = "moonScale")
-    val moonAlpha by animateFloatAsState(if (isDark) 1f else 0f, animSpec, label = "moonAlpha")
-    val moonRot by animateFloatAsState(if (isDark) 0f else 90f, animSpec, label = "moonRot")
-
-    IconButton(
-        onClick = {
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            controller.toggle(centerInRoot, isDark)
-        },
-        modifier = modifier.onGloballyPositioned { coords ->
-            val pos = coords.positionInRoot()
-            centerInRoot = Offset(
-                pos.x + coords.size.width / 2f,
-                pos.y + coords.size.height / 2f
-            )
+    Box(modifier = modifier) {
+        IconButton(
+            onClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                menuExpanded = true
+            },
+            modifier = Modifier.onGloballyPositioned { coords ->
+                val pos = coords.positionInRoot()
+                centerInRoot = Offset(
+                    pos.x + coords.size.width / 2f,
+                    pos.y + coords.size.height / 2f
+                )
+            }
+        ) {
+            AnimatedContent(
+                targetState = currentPref,
+                transitionSpec = {
+                    (fadeIn(tween(240, easing = RippleEasing)) +
+                        scaleIn(animationSpec = tween(240, easing = RippleEasing), initialScale = 0.65f)) togetherWith
+                        (fadeOut(tween(180)) +
+                            scaleOut(animationSpec = tween(180), targetScale = 0.65f))
+                },
+                label = "themeIconMorph"
+            ) { pref ->
+                val (icon, desc) = when (pref) {
+                    ThemePref.SYSTEM -> Icons.Outlined.BrightnessAuto to "外观主题：跟随系统"
+                    ThemePref.LIGHT -> Icons.Outlined.LightMode to "外观主题：浅色模式"
+                    ThemePref.DARK -> Icons.Outlined.DarkMode to "外观主题：深色模式"
+                }
+                Icon(
+                    imageVector = icon,
+                    contentDescription = desc,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
         }
-    ) {
-        Box(contentAlignment = Alignment.Center, modifier = Modifier.size(24.dp)) {
-            Icon(
-                imageVector = Icons.Outlined.LightMode,
-                contentDescription = "切换到深色主题",
-                modifier = Modifier
-                    .scale(sunScale)
-                    .rotate(sunRot)
-                    .alpha(sunAlpha)
-            )
-            Icon(
-                imageVector = Icons.Outlined.DarkMode,
-                contentDescription = "切换到浅色主题",
-                modifier = Modifier
-                    .scale(moonScale)
-                    .rotate(moonRot)
-                    .alpha(moonAlpha)
-            )
+
+        DropdownMenu(
+            expanded = menuExpanded,
+            onDismissRequest = { menuExpanded = false },
+            shape = RoundedCornerShape(16.dp)
+        ) {
+            ThemePref.entries.forEach { option ->
+                val selected = option == currentPref
+                val icon = when (option) {
+                    ThemePref.SYSTEM -> Icons.Outlined.BrightnessAuto
+                    ThemePref.LIGHT -> Icons.Outlined.LightMode
+                    ThemePref.DARK -> Icons.Outlined.DarkMode
+                }
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = option.label,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    },
+                    trailingIcon = if (selected) {
+                        {
+                            Icon(
+                                imageVector = Icons.Outlined.Check,
+                                contentDescription = "当前已选",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    } else null,
+                    onClick = {
+                        menuExpanded = false
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        if (option != currentPref) {
+                            controller.setPreference(centerInRoot, option)
+                            onPrefSelected(option)
+                        }
+                    }
+                )
+            }
         }
     }
 }

@@ -12,8 +12,8 @@ android {
         applicationId = "com.mihomotun.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 30
-        versionName = "2.3.6"
+        versionCode = 31
+        versionName = "2.3.7"
         resourceConfigurations += listOf("zh", "en")
 
         ndk {
